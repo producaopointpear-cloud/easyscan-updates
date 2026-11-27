@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '1.8'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '1.9'   # numero da versao (para a atualizacao automatica)
 $Max4K     = 4096
 New-Item -ItemType Directory -Force $CfgDir | Out-Null
 
@@ -171,7 +171,7 @@ public class EasyProgress : Control {
   }
   public void Iniciar() {
     pulsar = true; fase = 0;
-    if (tmr == null) { tmr = new System.Windows.Forms.Timer(); tmr.Interval = 55; tmr.Tick += delegate { fase = (fase + 4) % 100; Invalidate(); }; }
+    if (tmr == null) { tmr = new System.Windows.Forms.Timer(); tmr.Interval = 180; tmr.Tick += delegate { if (fase < 96) { fase += Math.Max(1, (96 - fase) / 16); } Invalidate(); }; }
     tmr.Start();
   }
   public void Parar() { pulsar = false; if (tmr != null) tmr.Stop(); Invalidate(); }
@@ -1173,7 +1173,7 @@ function Cmp-Esquerda([int]$i) {
   else { if (Cmp-Gerar $k) { $C.ba.SetLeft($C.imgs[$k], (Rotulo $k)) } }
 }
 function Cmp-Fechar([string]$acao) {
-  $script:Cmp.acao = $acao
+  $script:Cmp.acao = $acao; $script:Cmp.viaBotao = $true
   if ($acao -eq 'parar' -and $script:Cmp.gerando) { $script:Parar = $true; return }   # aborta a geracao em curso
   $script:Cmp.form.Close()
 }
@@ -1262,6 +1262,12 @@ function Mostrar-Comparacao([string]$orig, $resultados, [string]$pre, [string]$n
     $ks = @($script:Cmp.btns.Keys)
     if ($n -ge 0 -and $n -lt $ks.Count) { Cmp-Direita $ks[$n]; $e.Handled = $true }
     elseif ($e.KeyCode -eq 'Return') { Cmp-Fechar 'gravar' } })
+  $frm.Add_FormClosing({ param($s, $e)
+    if (-not $script:Cmp) { return }
+    if ($script:Cmp.viaBotao) { return }                               # fechado por um botao: segue normal
+    if ($script:Cmp.gerando) { $script:Parar = $true; $e.Cancel = $true; return }   # a gerar: aborta e fecha a seguir
+    $r = [Windows.Forms.MessageBox]::Show('Quer cancelar e parar o tratamento das imagens?', 'EasyScan', 'YesNo', 'Question')
+    if ($r -eq 'Yes') { $script:Cmp.acao = 'parar'; $script:Parar = $true } else { $e.Cancel = $true } })
   Cmp-Direita $pre
   $frm.StartPosition = 'Manual'; $frm.Location = New-Object Drawing.Point ($wa.X + [int](($wa.Width - $W) / 2)), ($wa.Y + [int](($wa.Height - $H) / 2))
   [void]$frm.ShowDialog($form)
