@@ -1,0 +1,1648 @@
+﻿# EasyScan.ps1  -  tira os bitmaps de um ficheiro CorelDRAW, melhora-os (Upscayl ou YouCam)
+# e grava TIFF com transparencia, com um nome dado pelo Claude a partir do que a imagem mostra.
+# Abrir com EasyScan.bat (duplo clique) ou arrastar ficheiros .cdr para cima do .bat.
+param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Ficheiros)
+
+$ErrorActionPreference = 'Stop'
+trap {
+  $m = ($_ | Out-String) + ' (linha ' + $_.InvocationInfo.ScriptLineNumber + ')'
+  try { $d = Join-Path $env:APPDATA 'EasyScan'; New-Item -ItemType Directory -Force $d | Out-Null
+        Add-Content -LiteralPath (Join-Path $d 'EasyScan.log') -Value ((Get-Date -Format 'HH:mm:ss') + '  ERRO AO ARRANCAR: ' + $m) } catch { }
+  try { Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show($m, 'EasyScan - erro') } catch { }
+  exit 1
+}
+# esconder a consola do PowerShell, se ficou visivel
+try {
+  Add-Type -Name Win -Namespace EasyScanNative -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow(); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);'
+  $hw = [EasyScanNative.Win]::GetConsoleWindow(); if ($hw -ne [IntPtr]::Zero) { [void][EasyScanNative.Win]::ShowWindow($hw, 0) }
+} catch { }
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+[System.Windows.Forms.Application]::EnableVisualStyles()
+try { [System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false) } catch { }
+
+$Aqui      = Split-Path -Parent $MyInvocation.MyCommand.Path
+$Extrator  = Join-Path $Aqui 'extract_bitmaps_cdr.ps1'
+$CorelVbs  = Join-Path $Aqui 'corel_pagina2_tiff.vbs'
+$UpsBin    = Join-Path $Aqui 'upscayl\upscayl-bin.exe'
+$UpsModels = Join-Path $Aqui 'upscayl\models'
+$CfgDir    = Join-Path $env:APPDATA 'EasyScan'
+$CfgFile   = Join-Path $CfgDir 'config.json'
+$LogFile   = Join-Path $CfgDir 'EasyScan.log'
+$YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
+$CdpPort   = 9333
+$EsVersao  = '1.3'   # numero da versao (para a atualizacao automatica)
+$Max4K     = 4096
+New-Item -ItemType Directory -Force $CfgDir | Out-Null
+
+# ------------------------------------------------------------------ C#: aspeto EasyPrint, TIFF e Chrome
+Add-Type -ReferencedAssemblies System.Drawing, System.Windows.Forms -TypeDefinition @'
+using System; using System.IO; using System.Text; using System.Threading;
+using System.Drawing; using System.Drawing.Drawing2D; using System.Drawing.Imaging; using System.Drawing.Text;
+using System.Windows.Forms; using System.Net.WebSockets; using System.Runtime.InteropServices;
+
+public static class ES {
+  public static readonly Color Amarelo = Color.FromArgb(255, 199, 0);
+  public static readonly Color Painel  = Color.FromArgb(232, 232, 232);
+  public static readonly Color Cinza   = Color.FromArgb(160, 160, 160);
+  // carrega sem bloquear o ficheiro (para se poder apagar logo a seguir)
+  public static Bitmap Load(string p) {
+    using (var ms = new MemoryStream(File.ReadAllBytes(p))) using (var src = Image.FromStream(ms)) {
+      var b = new Bitmap(src.Width, src.Height, PixelFormat.Format32bppPArgb); b.SetResolution(96, 96);
+      using (var g = Graphics.FromImage(b)) { g.CompositingMode = CompositingMode.SourceCopy; g.DrawImage(src, 0, 0, src.Width, src.Height); }
+      return b;
+    }
+  }
+  public static GraphicsPath Round(RectangleF r, float rad) {
+    var p = new GraphicsPath(); float d = rad * 2;
+    p.AddArc(r.X, r.Y, d, d, 180, 90); p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+    p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+    p.CloseFigure(); return p;
+  }
+}
+
+// Janela sem moldura, cantos redondos, barra amarela com titulo e X (como o painel EasyPrint)
+public class EasyForm : Form {
+  public string Titulo = "EASYSCAN"; public const int Barra = 36;
+  bool arrastar; Point off; Rectangle rX;
+  public EasyForm() {
+    FormBorderStyle = FormBorderStyle.None; DoubleBuffered = true; BackColor = ES.Painel;
+    StartPosition = FormStartPosition.CenterScreen; Font = new Font("Segoe UI", 9f);
+  }
+  protected override CreateParams CreateParams { get { var cp = base.CreateParams; cp.ClassStyle |= 0x20000; return cp; } } // sombra
+  protected override void OnResize(EventArgs e) {
+    base.OnResize(e);
+    if (Width > 0 && Height > 0) using (var p = ES.Round(new RectangleF(0, 0, Width, Height), 12)) Region = new Region(p);
+    rX = new Rectangle(Width - 38, 0, 38, Barra); Invalidate();
+  }
+  protected override void OnPaint(PaintEventArgs e) {
+    var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+    using (var b = new SolidBrush(ES.Amarelo)) g.FillRectangle(b, 0, 0, Width, Barra);
+    using (var f = new Font("Segoe UI", 11f, FontStyle.Bold))
+    using (var sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+      g.DrawString(Titulo, f, Brushes.Black, new RectangleF(14, 0, Width - 52, Barra), sf);
+    using (var pen = new Pen(Color.Black, 2f)) {
+      int cx = rX.X + rX.Width / 2, cy = Barra / 2;
+      g.DrawLine(pen, cx - 6, cy - 6, cx + 6, cy + 6); g.DrawLine(pen, cx + 6, cy - 6, cx - 6, cy + 6);
+    }
+    using (var pen = new Pen(Color.FromArgb(190, 190, 190))) using (var p = ES.Round(new RectangleF(0, 0, Width - 1, Height - 1), 12)) g.DrawPath(pen, p);
+  }
+  protected override void OnMouseDown(MouseEventArgs e) {
+    if (e.Y < Barra) { if (rX.Contains(e.Location)) { Close(); return; } arrastar = true; off = e.Location; }
+    base.OnMouseDown(e);
+  }
+  protected override void OnMouseMove(MouseEventArgs e) {
+    if (arrastar) Location = new Point(Location.X + e.X - off.X, Location.Y + e.Y - off.Y);
+    Cursor = (e.Y < Barra && rX.Contains(e.Location)) ? Cursors.Hand : Cursors.Default;
+    base.OnMouseMove(e);
+  }
+  protected override void OnMouseUp(MouseEventArgs e) { arrastar = false; base.OnMouseUp(e); }
+}
+
+// Botao preto arredondado com sombra; texto amarelo (Destaque) ou cinzento
+public class EasyButton : Control {
+  public bool Destaque; bool sobre, carregado;
+  public EasyButton() {
+    SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer |
+             ControlStyles.SupportsTransparentBackColor | ControlStyles.ResizeRedraw, true);
+    BackColor = Color.Transparent; Cursor = Cursors.Hand; Font = new Font("Segoe UI", 9.5f, FontStyle.Bold); Size = new Size(250, 36);
+  }
+  public void SetDestaque(bool d) { Destaque = d; Invalidate(); }
+  protected override void OnMouseEnter(EventArgs e) { sobre = true; Invalidate(); base.OnMouseEnter(e); }
+  protected override void OnMouseLeave(EventArgs e) { sobre = false; carregado = false; Invalidate(); base.OnMouseLeave(e); }
+  protected override void OnMouseDown(MouseEventArgs e) { carregado = true; Invalidate(); base.OnMouseDown(e); }
+  protected override void OnMouseUp(MouseEventArgs e) { carregado = false; Invalidate(); base.OnMouseUp(e); }
+  protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+  protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
+  protected override void OnPaint(PaintEventArgs e) {
+    var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+    float dy = carregado ? 1 : 0;
+    var r = new RectangleF(1, 1 + dy, Width - 6, Height - 7);
+    using (var sb = new SolidBrush(Color.FromArgb(carregado ? 40 : 85, 0, 0, 0)))
+    using (var sp = ES.Round(new RectangleF(r.X + 2, r.Y + 3 - dy, r.Width, r.Height), 9)) g.FillPath(sb, sp);
+    Color fill = !Enabled ? Color.FromArgb(85, 85, 85) : (sobre ? Color.FromArgb(28, 28, 28) : Color.Black);
+    using (var b = new SolidBrush(fill)) using (var p = ES.Round(r, 9)) g.FillPath(b, p);
+    Color tc = !Enabled ? Color.FromArgb(140, 140, 140) : (Destaque ? ES.Amarelo : ES.Cinza);
+    using (var tb = new SolidBrush(tc)) using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+      g.DrawString(Text, Font, tb, r, sf);
+  }
+}
+
+// Zona de arrastar e largar
+public class EasyDrop : Control {
+  public string L1 = "Arrasta para aqui o CorelDRAW ou imagens"; public string L2 = "(.cdr  .jpg  .png  .tif)  ou clica para escolher"; public bool Quente;
+  public EasyDrop() {
+    SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer |
+             ControlStyles.SupportsTransparentBackColor | ControlStyles.ResizeRedraw, true);
+    BackColor = Color.Transparent; AllowDrop = true; Cursor = Cursors.Hand;
+  }
+  public void Textos(string a, string b) { L1 = a; L2 = b; Invalidate(); }
+  public void SetQuente(bool q) { Quente = q; Invalidate(); }
+  protected override void OnPaint(PaintEventArgs e) {
+    var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+    var r = new RectangleF(1, 1, Width - 3, Height - 3);
+    using (var b = new SolidBrush(Quente ? Color.FromArgb(255, 246, 204) : Color.FromArgb(246, 246, 246))) using (var p = ES.Round(r, 10)) g.FillPath(b, p);
+    using (var pen = new Pen(Quente ? ES.Amarelo : Color.FromArgb(120, 120, 120), 2f) { DashStyle = DashStyle.Dash })
+    using (var p = ES.Round(r, 10)) g.DrawPath(pen, p);
+    using (var f1 = new Font("Segoe UI", 10f, FontStyle.Bold)) using (var f2 = new Font("Segoe UI", 8.5f))
+    using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter }) {
+      g.DrawString(L1, f1, Brushes.Black, new RectangleF(8, 0, Width - 16, Height * 0.62f), sf);
+      using (var gb = new SolidBrush(Color.FromArgb(110, 110, 110))) g.DrawString(L2, f2, gb, new RectangleF(8, Height * 0.48f, Width - 16, Height * 0.4f), sf);
+    }
+  }
+}
+
+// Barra de progresso preta com enchimento amarelo
+public class EasyProgress : Control {
+  int v; public int Value { get { return v; } set { v = Math.Max(0, Math.Min(100, value)); Invalidate(); } }
+  public EasyProgress() {
+    SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer |
+             ControlStyles.SupportsTransparentBackColor | ControlStyles.ResizeRedraw, true);
+    BackColor = Color.Transparent; Height = 12;
+  }
+  protected override void OnPaint(PaintEventArgs e) {
+    var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
+    var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f); float rad = (Height - 1.5f) / 2;
+    using (var p = ES.Round(r, rad)) g.FillPath(Brushes.Black, p);
+    if (v > 0) {
+      float w = Math.Max(Height, (Width - 5) * v / 100f);
+      using (var b = new SolidBrush(ES.Amarelo)) using (var p = ES.Round(new RectangleF(2.5f, 2.5f, w, Height - 5.5f), (Height - 5.5f) / 2)) g.FillPath(b, p);
+    }
+  }
+}
+
+// Logotipo: quadrado amarelo, EASY grande com sombra e "Scan" pequeno por baixo, a direita
+public class EasyLogo : Control {
+  public string Sub = "Scan";
+  public EasyLogo() {
+    SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer |
+             ControlStyles.SupportsTransparentBackColor | ControlStyles.ResizeRedraw, true);
+    BackColor = Color.Transparent; Size = new Size(74, 70);
+  }
+  protected override void OnPaint(PaintEventArgs e) { Desenhar(e.Graphics, new RectangleF(1, 1, Width - 7, Height - 7), Sub, true); }
+
+  // Desenha o logotipo (quadrado amarelo, EASY e "Scan" por baixo) - usado na janela e no icone.
+  // Se sub for vazio, desenha so "EASY" grande e centrado (para icones pequenos, fica nitido).
+  public static void Desenhar(Graphics g, RectangleF r, string sub, bool sombraCaixa) { Desenhar(g, r, sub, sombraCaixa, true); }
+  public static void Desenhar(Graphics g, RectangleF r, string sub, bool sombraCaixa, bool sombraTexto) {
+    g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.AntiAlias;
+    float rad = Math.Max(2f, r.Width * 0.12f);
+    if (sombraCaixa)
+      using (var sb = new SolidBrush(Color.FromArgb(70, 0, 0, 0))) using (var sp = ES.Round(new RectangleF(r.X + 3, r.Y + 4, r.Width, r.Height), rad)) g.FillPath(sb, sp);
+    using (var b = new SolidBrush(ES.Amarelo)) using (var p = ES.Round(r, rad)) g.FillPath(b, p);
+    var sf = StringFormat.GenericTypographic;
+    bool so2 = !string.IsNullOrEmpty(sub);
+    using (var fe = new FontFamily("Arial Black")) using (var fs = new FontFamily("Segoe UI"))
+    using (var pe = new GraphicsPath()) using (var ps = new GraphicsPath()) {
+      pe.AddString("EASY", fe, (int)FontStyle.Regular, 100f, PointF.Empty, sf);
+      var b0 = pe.GetBounds(); float k = (r.Width * (so2 ? 0.80f : 0.88f)) / b0.Width;
+      pe.Reset(); pe.AddString("EASY", fe, (int)FontStyle.Regular, 100f * k, PointF.Empty, sf);
+      var be = pe.GetBounds();
+      if (!so2) {
+        // so "EASY", centrado no quadrado
+        float topE = r.Y + (r.Height - be.Height) / 2f, exE = r.X + (r.Width - be.Width) / 2f;
+        using (var m = new Matrix()) { m.Translate(exE - be.X, topE - be.Y); pe.Transform(m); }
+        if (sombraTexto) { float sh2 = Math.Max(0.6f, r.Width * 0.03f);
+          using (var sh = new SolidBrush(Color.FromArgb(110, 0, 0, 0))) using (var m = new Matrix()) {
+            m.Translate(sh2, sh2); using (var c = (GraphicsPath)pe.Clone()) { c.Transform(m); g.FillPath(sh, c); } } }
+        g.FillPath(Brushes.Black, pe); return;
+      }
+      ps.AddString(sub, fs, (int)FontStyle.Bold, be.Height * 0.85f, PointF.Empty, sf);
+      var bs = ps.GetBounds();
+      float gap = be.Height * 0.26f, total = be.Height + gap + bs.Height;
+      float top = r.Y + (r.Height - total) / 2f, ex = r.X + (r.Width - be.Width) / 2f;
+      using (var m = new Matrix()) { m.Translate(ex - be.X, top - be.Y); pe.Transform(m); }
+      using (var m = new Matrix()) { m.Translate(ex + be.Width - bs.Width - bs.X - r.Width * 0.015f, top + be.Height + gap - bs.Y); ps.Transform(m); }
+      if (sombraTexto) { float so = Math.Max(0.6f, r.Width * 0.022f);
+        using (var sh = new SolidBrush(Color.FromArgb(110, 0, 0, 0))) using (var m = new Matrix()) {
+          m.Translate(so, so); using (var c = (GraphicsPath)pe.Clone()) { c.Transform(m); g.FillPath(sh, c); } } }
+      g.FillPath(Brushes.Black, pe); g.FillPath(Brushes.Black, ps);
+    }
+  }
+
+  // Grava um .ico (256, 64, 48, 32, 24, 16 px, em PNG) com o logotipo
+  public static void GravarIcone(string path, string sub) {
+    int[] tam = { 256, 64, 48, 32, 24, 16 };
+    var pngs = new byte[tam.Length][];
+    for (int i = 0; i < tam.Length; i++) {
+      int s = tam[i];
+      using (var bmp = new Bitmap(s, s, PixelFormat.Format32bppArgb)) {
+        using (var g = Graphics.FromImage(bmp)) {
+          g.Clear(Color.Transparent);
+          float mg = s * 0.05f, extra = s * 0.04f;   // logotipo completo (EASY + Scan) em todos os tamanhos, sem sombra no texto
+          Desenhar(g, new RectangleF(mg, mg, s - 2 * mg - extra, s - 2 * mg - extra), sub, true, false);
+        }
+        using (var ms = new MemoryStream()) { bmp.Save(ms, ImageFormat.Png); pngs[i] = ms.ToArray(); }
+      }
+    }
+    using (var fs = new FileStream(path, FileMode.Create)) using (var w = new BinaryWriter(fs)) {
+      w.Write((ushort)0); w.Write((ushort)1); w.Write((ushort)tam.Length);
+      int off = 6 + 16 * tam.Length;
+      for (int i = 0; i < tam.Length; i++) {
+        w.Write((byte)(tam[i] >= 256 ? 0 : tam[i])); w.Write((byte)(tam[i] >= 256 ? 0 : tam[i]));
+        w.Write((byte)0); w.Write((byte)0); w.Write((ushort)1); w.Write((ushort)32);
+        w.Write((uint)pngs[i].Length); w.Write((uint)off); off += pngs[i].Length;
+      }
+      foreach (var p in pngs) w.Write(p);
+    }
+  }
+}
+
+// Comparador ANTES / DEPOIS com barra deslizante (como no YouCam), zoom e mover
+public class BeforeAfter : Control {
+  Bitmap L, R, Lfit, Rfit; string ln = "ANTES", rn = "DEPOIS";
+  int fw = 1, fh = 1; float div = 0.5f, zoom = 0, cx, cy; int modo = 0; Point last;
+  TextureBrush xadrez;
+  public BeforeAfter() {
+    SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer |
+             ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+    BackColor = Color.FromArgb(58, 58, 58);
+    var cb = new Bitmap(16, 16);
+    using (var g = Graphics.FromImage(cb)) { g.Clear(Color.FromArgb(200, 200, 200));
+      using (var b = new SolidBrush(Color.FromArgb(235, 235, 235))) { g.FillRectangle(b, 0, 0, 8, 8); g.FillRectangle(b, 8, 8, 8, 8); } }
+    xadrez = new TextureBrush(cb);
+  }
+  void Livrar() { if (Lfit != null) { Lfit.Dispose(); Lfit = null; } if (Rfit != null) { Rfit.Dispose(); Rfit = null; } }
+  public void SetFrame(int w, int h) { fw = Math.Max(1, w); fh = Math.Max(1, h); zoom = 0; cx = fw / 2f; cy = fh / 2f; Livrar(); Invalidate(); }
+  public void SetLeft(Bitmap b, string n) { if (Lfit != null) { Lfit.Dispose(); Lfit = null; } L = b; ln = n; Invalidate(); }
+  public void SetRight(Bitmap b, string n) { if (Rfit != null) { Rfit.Dispose(); Rfit = null; } R = b; rn = n; Invalidate(); }
+  public void Clear() { Livrar(); L = null; R = null; }
+  public void ZoomFit() { zoom = 0; Invalidate(); }
+  float Fit() { return Math.Max(0.0001f, Math.Min((Width - 20f) / fw, (Height - 20f) / fh)); }
+  float Z() { return zoom <= 0 ? Fit() : zoom; }
+  void Centrar() {
+    if (zoom <= 0) { cx = fw / 2f; cy = fh / 2f; return; }
+    float hw = Width / 2f / zoom, hh = Height / 2f / zoom;
+    cx = (fw * zoom <= Width) ? fw / 2f : Math.Max(hw, Math.Min(fw - hw, cx));
+    cy = (fh * zoom <= Height) ? fh / 2f : Math.Max(hh, Math.Min(fh - hh, cy));
+  }
+  static Bitmap Reduzir(Bitmap src, int w, int h) {
+    var b = new Bitmap(Math.Max(1, w), Math.Max(1, h), PixelFormat.Format32bppPArgb);
+    using (var g = Graphics.FromImage(b)) {
+      g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+      g.CompositingMode = CompositingMode.SourceCopy;
+      using (var wa = new ImageAttributes()) { wa.SetWrapMode(WrapMode.TileFlipXY);
+        g.DrawImage(src, new Rectangle(0, 0, b.Width, b.Height), 0, 0, src.Width, src.Height, GraphicsUnit.Pixel, wa); }
+    }
+    return b;
+  }
+  void Lado(Graphics g, Bitmap img, ref Bitmap fit, RectangleF fs, float z) {
+    if (img == null) return;
+    if (zoom <= 0) {
+      int w = (int)Math.Round(fs.Width), h = (int)Math.Round(fs.Height);
+      if (fit == null || fit.Width != w || fit.Height != h) { if (fit != null) fit.Dispose(); fit = Reduzir(img, w, h); }
+      g.DrawImageUnscaled(fit, (int)Math.Round(fs.X), (int)Math.Round(fs.Y)); return;
+    }
+    var vis = RectangleF.Intersect(fs, new RectangleF(0, 0, Width, Height));
+    if (vis.Width <= 0 || vis.Height <= 0) return;
+    float sx = img.Width / (float)fw, sy = img.Height / (float)fh;
+    float fx0 = (vis.X - fs.X) / z, fy0 = (vis.Y - fs.Y) / z, fx1 = fx0 + vis.Width / z, fy1 = fy0 + vis.Height / z;
+    int x0 = Math.Max(0, (int)Math.Floor(fx0 * sx)), y0 = Math.Max(0, (int)Math.Floor(fy0 * sy));
+    int x1 = Math.Min(img.Width, (int)Math.Ceiling(fx1 * sx)), y1 = Math.Min(img.Height, (int)Math.Ceiling(fy1 * sy));
+    if (x1 <= x0 || y1 <= y0) return;
+    var dest = new RectangleF(fs.X + x0 / sx * z, fs.Y + y0 / sy * z, (x1 - x0) / sx * z, (y1 - y0) / sy * z);
+    g.InterpolationMode = zoom >= 4 ? InterpolationMode.NearestNeighbor : InterpolationMode.HighQualityBicubic;
+    g.PixelOffsetMode = PixelOffsetMode.Half;
+    using (var wa = new ImageAttributes()) { wa.SetWrapMode(WrapMode.TileFlipXY);
+      g.DrawImage(img, Rectangle.Round(dest), x0, y0, x1 - x0, y1 - y0, GraphicsUnit.Pixel, wa); }
+  }
+  void Etiqueta(Graphics g, string t, float x, bool esquerda) {
+    using (var f = new Font("Segoe UI", 9f, FontStyle.Bold)) {
+      var sz = g.MeasureString(t, f); float w = sz.Width + 16, h = 26;
+      var r = new RectangleF(esquerda ? x - 6 - w : x + 6, 10, w, h);
+      using (var b = new SolidBrush(Color.FromArgb(200, 70, 70, 70))) using (var p = ES.Round(r, 4)) g.FillPath(b, p);
+      using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center }) g.DrawString(t, f, Brushes.White, r, sf);
+    }
+  }
+  protected override void OnPaint(PaintEventArgs e) {
+    var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+    Centrar(); float z = Z();
+    var fs = new RectangleF(Width / 2f - cx * z, Height / 2f - cy * z, fw * z, fh * z);
+    var area = RectangleF.Intersect(fs, new RectangleF(0, 0, Width, Height));
+    g.FillRectangle(xadrez, area);
+    int dx = (int)(div * Width);
+    var st = g.Save();
+    g.SetClip(new Rectangle(0, 0, dx, Height)); Lado(g, L, ref Lfit, fs, z);
+    g.SetClip(new Rectangle(dx, 0, Width - dx, Height)); Lado(g, R, ref Rfit, fs, z);
+    g.Restore(st);
+    g.SmoothingMode = SmoothingMode.AntiAlias;
+    using (var pen = new Pen(Color.White, 2f)) g.DrawLine(pen, dx, 0, dx, Height);
+    float hy = Height - 46;
+    using (var sh = new SolidBrush(Color.FromArgb(80, 0, 0, 0))) g.FillEllipse(sh, dx - 17, hy - 15, 36, 36);
+    g.FillEllipse(Brushes.White, dx - 18, hy - 18, 36, 36);
+    using (var pen = new Pen(Color.FromArgb(60, 60, 60), 2f)) {
+      g.DrawLines(pen, new PointF[] { new PointF(dx - 4, hy - 6), new PointF(dx - 10, hy), new PointF(dx - 4, hy + 6) });
+      g.DrawLines(pen, new PointF[] { new PointF(dx + 4, hy - 6), new PointF(dx + 10, hy), new PointF(dx + 4, hy + 6) });
+    }
+    Etiqueta(g, ln, dx, true); Etiqueta(g, rn, dx, false);
+    string zt = "Zoom " + Math.Round(z * 100) + "%" + (zoom <= 0 ? " (ajustado)" : "");
+    using (var f = new Font("Segoe UI", 8.5f)) {
+      var sz = g.MeasureString(zt, f); var r = new RectangleF(Width - sz.Width - 18, Height - 28, sz.Width + 10, 20);
+      using (var b = new SolidBrush(Color.FromArgb(180, 0, 0, 0))) using (var p = ES.Round(r, 4)) g.FillPath(b, p);
+      g.DrawString(zt, f, Brushes.White, r.X + 5, r.Y + 2);
+    }
+  }
+  void Barra(int x) { div = Math.Max(0f, Math.Min(1f, x / (float)Math.Max(1, Width))); Invalidate(); }
+  protected override void OnMouseEnter(EventArgs e) { Focus(); base.OnMouseEnter(e); }
+  bool PertoBarra(int x, int y) { int dx = (int)(div * Width); return Math.Abs(x - dx) <= 16 || (Math.Abs(x - dx) <= 22 && Math.Abs(y - (Height - 46)) <= 22); }
+  // Botao esquerdo: na barra (ou no circulo) mexe a barra; no resto da imagem arrasta a imagem (pan).
+  // Sem zoom, clicar fora da barra muda a barra de sitio. Botao do meio / direito: arrastar sempre a imagem.
+  protected override void OnMouseDown(MouseEventArgs e) {
+    Focus(); last = e.Location;
+    if (e.Button == MouseButtons.Left && (PertoBarra(e.X, e.Y) || zoom <= 0)) { modo = 1; Barra(e.X); Cursor = Cursors.SizeWE; }
+    else if (zoom > 0) { modo = 2; Cursor = Cursors.SizeAll; }
+    base.OnMouseDown(e);
+  }
+  protected override void OnMouseMove(MouseEventArgs e) {
+    if (modo == 1) Barra(e.X);
+    else if (modo == 2) { cx -= (e.X - last.X) / zoom; cy -= (e.Y - last.Y) / zoom; last = e.Location; Invalidate(); }
+    else Cursor = PertoBarra(e.X, e.Y) ? Cursors.SizeWE : (zoom > 0 ? Cursors.Hand : Cursors.Default);
+    base.OnMouseMove(e);
+  }
+  protected override void OnMouseUp(MouseEventArgs e) { modo = 0; Cursor = PertoBarra(e.X, e.Y) ? Cursors.SizeWE : (zoom > 0 ? Cursors.Hand : Cursors.Default); base.OnMouseUp(e); }
+  // setas do teclado tambem mexem a imagem; + e - fazem zoom; 0 ajusta
+  protected override bool IsInputKey(Keys k) { return k == Keys.Left || k == Keys.Right || k == Keys.Up || k == Keys.Down || base.IsInputKey(k); }
+  protected override void OnKeyDown(KeyEventArgs e) {
+    float passo = 80f / Z();
+    if (e.KeyCode == Keys.Left && zoom > 0) { cx -= passo; Invalidate(); e.Handled = true; }
+    else if (e.KeyCode == Keys.Right && zoom > 0) { cx += passo; Invalidate(); e.Handled = true; }
+    else if (e.KeyCode == Keys.Up && zoom > 0) { cy -= passo; Invalidate(); e.Handled = true; }
+    else if (e.KeyCode == Keys.Down && zoom > 0) { cy += passo; Invalidate(); e.Handled = true; }
+    else if (e.KeyCode == Keys.Add || e.KeyCode == Keys.Oemplus) { ZoomEm(Z() * 1.25f, Width / 2, Height / 2); e.Handled = true; }
+    else if (e.KeyCode == Keys.Subtract || e.KeyCode == Keys.OemMinus) { ZoomEm(Z() * 0.8f, Width / 2, Height / 2); e.Handled = true; }
+    base.OnKeyDown(e);
+  }
+  void ZoomEm(float novo, int mx, int my) {
+    Centrar(); float z0 = Z();
+    float px = (mx - (Width / 2f - cx * z0)) / z0, py = (my - (Height / 2f - cy * z0)) / z0;
+    if (novo <= Fit() * 1.001f) zoom = 0;
+    else { zoom = Math.Min(novo, 16f); cx = px - (mx - Width / 2f) / zoom; cy = py - (my - Height / 2f) / zoom; }
+    Invalidate();
+  }
+  protected override void OnMouseWheel(MouseEventArgs e) { ZoomEm(Z() * (e.Delta > 0 ? 1.25f : 0.8f), e.X, e.Y); base.OnMouseWheel(e); }
+  protected override void OnMouseDoubleClick(MouseEventArgs e) { if (zoom > 0) ZoomFit(); else ZoomEm(1f, e.X, e.Y); base.OnMouseDoubleClick(e); }
+}
+
+// Resultado melhorado + transparencia do original -> TIFF RGBA, LZW, 300 dpi (igual ao youcam_para_tiff.ps1)
+public static class YcTiff {
+  static byte[] Bytes(Bitmap b, out int stride) {
+    var d = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+    stride = d.Stride; var a = new byte[d.Stride * b.Height]; Marshal.Copy(d.Scan0, a, 0, a.Length); b.UnlockBits(d); return a;
+  }
+  static Bitmap To32(Image i, int w, int h) {
+    var b = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+    using (var g = Graphics.FromImage(b)) {
+      g.CompositingMode = CompositingMode.SourceCopy; g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+      g.PixelOffsetMode = PixelOffsetMode.HighQuality; g.SmoothingMode = SmoothingMode.HighQuality;
+      using (var wa = new ImageAttributes()) { wa.SetWrapMode(WrapMode.TileFlipXY);
+        g.DrawImage(i, new Rectangle(0, 0, w, h), 0, 0, i.Width, i.Height, GraphicsUnit.Pixel, wa); }
+    }
+    return b;
+  }
+  public static string Go(string result, string original, string outFile) { return Go(result, original, outFile, "tif"); }
+  public static string Go(string result, string original, string outFile, string fmt) {
+    using (var r = Image.FromFile(result)) {
+      int W = r.Width, H = r.Height;
+      using (var rb = To32(r, W, H)) {
+        int rs; var px = Bytes(rb, out rs);
+        if (original != null) {
+          using (var o = Image.FromFile(original)) using (var ob = To32(o, W, H)) {
+            int os; var op = Bytes(ob, out os);
+            for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) px[y * rs + x * 4 + 3] = op[y * os + x * 4 + 3];
+          }
+        }
+        var outB = new Bitmap(W, H, PixelFormat.Format32bppArgb);
+        var d = outB.LockBits(new Rectangle(0, 0, W, H), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+        for (int y = 0; y < H; y++) Marshal.Copy(px, y * rs, d.Scan0 + y * d.Stride, W * 4);
+        outB.UnlockBits(d);
+        outB.SetResolution(300, 300);
+        if (fmt == "png") { outB.Save(outFile, ImageFormat.Png); }
+        else if (fmt == "jpg") {
+          // JPEG nao tem transparencia: fundo branco, qualidade 95
+          using (var j = new Bitmap(W, H, PixelFormat.Format24bppRgb)) {
+            j.SetResolution(300, 300);
+            using (var g = Graphics.FromImage(j)) { g.Clear(Color.White); g.DrawImageUnscaled(outB, 0, 0); }
+            var jc = Array.Find(ImageCodecInfo.GetImageEncoders(), c => c.MimeType == "image/jpeg");
+            var jp = new EncoderParameters(1); jp.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 95L);
+            j.Save(outFile, jc, jp);
+          }
+        } else {
+          var codec = Array.Find(ImageCodecInfo.GetImageEncoders(), c => c.MimeType == "image/tiff");
+          var ep = new EncoderParameters(1); ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Compression, (long)EncoderValue.CompressionLZW);
+          outB.Save(outFile, codec, ep);
+        }
+        outB.Dispose();
+      }
+      return W + "x" + H;
+    }
+  }
+}
+
+// Ligacao minima ao Chrome (DevTools Protocol) por WebSocket
+public class Cdp : IDisposable {
+  ClientWebSocket ws = new ClientWebSocket(); int id = 0;
+  public void Connect(string url) { ws.ConnectAsync(new Uri(url), CancellationToken.None).Wait(10000); if (ws.State != WebSocketState.Open) throw new Exception("Nao consegui ligar ao Chrome"); }
+  public string Call(string method, string paramsJson, int timeoutSec) {
+    int my = ++id;
+    string msg = "{\"id\":" + my + ",\"method\":\"" + method + "\",\"params\":" + (string.IsNullOrEmpty(paramsJson) ? "{}" : paramsJson) + "}";
+    var bytes = Encoding.UTF8.GetBytes(msg);
+    ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, CancellationToken.None).Wait();
+    var limite = DateTime.UtcNow.AddSeconds(timeoutSec); var buf = new byte[1 << 16];
+    string prefixo = "{\"id\":" + my + ",";
+    while (true) {
+      var ms = new MemoryStream(); WebSocketReceiveResult r;
+      do {
+        int falta = (int)(limite - DateTime.UtcNow).TotalMilliseconds;
+        if (falta <= 0) throw new TimeoutException("O Chrome nao respondeu a " + method);
+        var t = ws.ReceiveAsync(new ArraySegment<byte>(buf), CancellationToken.None);
+        if (!t.Wait(falta)) throw new TimeoutException("O Chrome nao respondeu a " + method);
+        r = t.Result;
+        if (r.MessageType == WebSocketMessageType.Close) throw new Exception("O Chrome fechou a ligacao");
+        ms.Write(buf, 0, r.Count);
+      } while (!r.EndOfMessage);
+      string s = Encoding.UTF8.GetString(ms.ToArray());
+      if (s.StartsWith(prefixo)) return s;
+    }
+  }
+  public void Dispose() { try { ws.Abort(); ws.Dispose(); } catch { } }
+}
+'@
+
+# ------------------------------------------------------------------ configuracao (fica neste PC, nao na pasta partilhada)
+function Ler-Config {
+  $c = [ordered]@{ destino = ''; motor = 'auto'; formato = 'tif'; preview = 'True'; youcamCmp = 'False'; anthropicKey = ''; modelo = 'claude-haiku-5-5'; chrome = ''; tgToken = ''; tgChat = ''; tgAviso = 'False'; tgGate = 'False'; tgMensagem = 'Autoriza abrir o EasyScan?'; tgNome = ''; updateUrl = '' }
+  if (Test-Path $CfgFile) {
+    try { $j = Get-Content -Raw -LiteralPath $CfgFile -Encoding UTF8 | ConvertFrom-Json
+          foreach ($k in @($c.Keys)) { if ($null -ne $j.$k -and "$($j.$k)" -ne '') { $c[$k] = "$($j.$k)" } } } catch { }
+  }
+  return $c
+}
+function Gravar-Config { $script:Cfg | ConvertTo-Json | Set-Content -LiteralPath $CfgFile -Encoding UTF8 }
+if (-not (Test-Path -LiteralPath $CfgFile)) {
+  $bundled = Join-Path $Aqui 'config.json'
+  if (Test-Path -LiteralPath $bundled) { try { New-Item -ItemType Directory -Force $CfgDir | Out-Null; Copy-Item -LiteralPath $bundled -Destination $CfgFile -Force } catch { } }
+}
+$script:Cfg = Ler-Config
+
+# ---- atualizacao automatica (opcional): descarrega o EasyScan.ps1 novo de um link teu ----
+function Verificar-Atualizacao {
+  $base = $script:Cfg.updateUrl
+  if (-not $base) { return }
+  $base = $base.TrimEnd('/')
+  try {
+    $wc = New-Object Net.WebClient; $wc.Encoding = [Text.Encoding]::UTF8
+    $remota = ($wc.DownloadString($base + '/version.txt')).Trim()
+    if (-not $remota) { return }
+    # compara como numero (1.3 > 1.2); se nao der, compara texto
+    $nova = $false
+    $rn = 0.0; $ln = 0.0
+    if ([double]::TryParse(($remota -replace ',', '.'), [ref]$rn) -and [double]::TryParse(($EsVersao -replace ',', '.'), [ref]$ln)) { $nova = ($rn -gt $ln) } else { $nova = ($remota -ne $EsVersao) }
+    if (-not $nova) { return }
+    $novoPs = $wc.DownloadString($base + '/EasyScan.ps1')
+    if ($novoPs.Length -lt 2000 -or $novoPs -notmatch 'EasyScan') { return }   # seguranca: tem de parecer o programa
+    $tmpPs = (Join-Path $Aqui 'EasyScan.ps1') + '.new'
+    [IO.File]::WriteAllText($tmpPs, $novoPs, (New-Object Text.UTF8Encoding $true))
+    # tenta tambem o script do Corel (opcional)
+    try { $vbs = $wc.DownloadString($base + '/corel_pagina2_tiff.vbs'); if ($vbs.Length -gt 200) { [IO.File]::WriteAllText((Join-Path $Aqui 'corel_pagina2_tiff.vbs'), $vbs) } } catch { }
+    Copy-Item -LiteralPath $tmpPs -Destination (Join-Path $Aqui 'EasyScan.ps1') -Force
+    Remove-Item -LiteralPath $tmpPs -Force -ErrorAction SilentlyContinue
+    [void][Windows.Forms.MessageBox]::Show("Atualizado para a versao $remota. O programa vai reabrir.", 'EasyScan', 'OK', 'Information')
+    $exe = Join-Path $Aqui 'EasyScan.exe'
+    if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe } else { Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList ('"' + (Join-Path $Aqui 'EasyScan.vbs') + '"') }
+    [Environment]::Exit(0)
+  } catch { }   # sem internet ou link errado: nao bloqueia, segue normal
+}
+try { Verificar-Atualizacao } catch { }
+if ($script:Cfg.motor -eq 'upscayl') { $script:Cfg.motor = 'auto' }
+if ($script:Cfg.formato -notin @('tif', 'png', 'jpg')) { $script:Cfg.formato = 'tif' }
+$script:ModeloFixo = $null
+
+# ============================ LICENCA (prende o programa a cada computador) ============================
+$EsProtegido = $false   # codigo por maquina desligado: a proteccao e so por autorizacao (nome)
+$EsTrialSeg = 3 * 3600   # 3 horas de avaliacao
+$EsSecret = 'NorpjuRf6h6Rv+udp6su+6WB2b67zUZusXUqmQ2OR0k='
+$EsAlfa = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
+function Es-Base32([byte[]]$b, [int]$n) {
+  $bits = 0; $val = 0; $sb = New-Object Text.StringBuilder
+  foreach ($x in $b) { $val = ($val -shl 8) -bor $x; $bits += 8
+    while ($bits -ge 5) { $bits -= 5; [void]$sb.Append($EsAlfa[($val -shr $bits) -band 31]) } }
+  return $sb.ToString().Substring(0, $n)
+}
+function Es-Grupos([string]$x) { ($x -split '(.{5})' | Where-Object { $_ }) -join '-' }
+function Es-Normaliza([string]$x) { ($x -replace '[^0-9A-Za-z]', '').ToUpper() }
+function Es-MachineId {
+  try { return (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Cryptography' -Name MachineGuid -ErrorAction Stop).MachineGuid } catch { }
+  try { return (Get-CimInstance Win32_ComputerSystemProduct -ErrorAction Stop).UUID } catch { }
+  return $env:COMPUTERNAME
+}
+function Es-Fingerprint {
+  $sha = [Security.Cryptography.SHA256]::Create()
+  $h = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes('EASYSCAN|' + (Es-MachineId)))
+  return Es-Grupos (Es-Base32 $h 15)
+}
+function Es-CodigoEsperado([string]$fp) {
+  $k = [Convert]::FromBase64String($EsSecret)
+  $hm = New-Object Security.Cryptography.HMACSHA256(, $k)
+  $mac = $hm.ComputeHash([Text.Encoding]::UTF8.GetBytes((Es-Normaliza $fp)))
+  return Es-Grupos (Es-Base32 $mac 15)
+}
+function Es-ValidadeOk {
+  $val = Join-Path $CfgDir 'validade.dat'
+  try { if (Test-Path -LiteralPath $val) { $t = [DateTime]::Parse((Get-Content -Raw -LiteralPath $val), $null, [Globalization.DateTimeStyles]::RoundtripKind); return ((Get-Date) -lt $t) } } catch { }
+  return $false
+}
+function Es-Licenciado {
+  $fp = Es-Fingerprint
+  $esperado = Es-Normaliza (Es-CodigoEsperado $fp)
+  $licFile = Join-Path $CfgDir 'license.dat'
+  if (Test-Path -LiteralPath $licFile) {
+    try { if ((Es-Normaliza (Get-Content -Raw -LiteralPath $licFile)) -eq $esperado) { return $true } } catch { }
+  }
+  return $false
+}
+$script:UsoFile = $null
+function Es-UsoSeg {
+  if (-not $script:UsoFile) { $script:UsoFile = Join-Path $CfgDir 'uso.dat' }
+  try { if (Test-Path -LiteralPath $script:UsoFile) { return [int](Get-Content -Raw -LiteralPath $script:UsoFile).Trim() } } catch { }
+  return 0
+}
+function Es-UsoGravar([int]$seg) {
+  if (-not $script:UsoFile) { $script:UsoFile = Join-Path $CfgDir 'uso.dat' }
+  try { New-Item -ItemType Directory -Force $CfgDir | Out-Null; Set-Content -LiteralPath $script:UsoFile -Value "$seg" -Encoding ASCII } catch { }
+}
+# janela que mostra o numero da maquina e pede o codigo; devolve $true se ativou
+function Pedir-Ativacao {
+  $fp = Es-Fingerprint
+  $esperado = Es-Normaliza (Es-CodigoEsperado $fp)
+  $licFile = Join-Path $CfgDir 'license.dat'
+  $f = New-Object EasyForm; $f.Titulo = 'ATIVACAO'; $f.Text = 'EasyScan - ativacao'; $f.ClientSize = New-Object Drawing.Size 430, 348
+  $lg = New-Object EasyLogo; $lg.Size = New-Object Drawing.Size 70, 66; $lg.Location = New-Object Drawing.Point 20, 50; $f.Controls.Add($lg)
+  $t1 = New-Object Windows.Forms.Label; $t1.Size = New-Object Drawing.Size 300, 58; $t1.Location = New-Object Drawing.Point 104, 48
+  $t1.Font = New-Object Drawing.Font 'Segoe UI', 9.5; $t1.Text = 'Terminou o periodo de avaliacao (3 horas). Envie o numero abaixo a quem lhe deu o EasyScan e escreva o codigo que receber.'
+  $l2 = New-Object Windows.Forms.Label; $l2.AutoSize = $true; $l2.Font = New-Object Drawing.Font 'Segoe UI', 9, ([Drawing.FontStyle]::Bold); $l2.Location = New-Object Drawing.Point 20, 122; $l2.Text = 'Numero deste computador:'
+  $tx = New-Object Windows.Forms.TextBox; $tx.ReadOnly = $true; $tx.Text = $fp; $tx.Font = New-Object Drawing.Font 'Consolas', 12, ([Drawing.FontStyle]::Bold)
+  $tx.Location = New-Object Drawing.Point 20, 144; $tx.Width = 298; $tx.TextAlign = 'Center'
+  $bc = New-Object EasyButton; $bc.Text = 'COPIAR'; $bc.Size = New-Object Drawing.Size 88, 30; $bc.Location = New-Object Drawing.Point 322, 144
+  $bc.Add_Click({ try { [Windows.Forms.Clipboard]::SetText($fp) } catch { } })
+  $l3 = New-Object Windows.Forms.Label; $l3.AutoSize = $true; $l3.Font = $l2.Font; $l3.Location = New-Object Drawing.Point 20, 192; $l3.Text = 'Codigo de ativacao:'
+  $tc = New-Object Windows.Forms.TextBox; $tc.Font = New-Object Drawing.Font 'Consolas', 12, ([Drawing.FontStyle]::Bold)
+  $tc.Location = New-Object Drawing.Point 20, 214; $tc.Width = 390; $tc.CharacterCasing = 'Upper'
+  $script:LicOk = $false
+  $ba = New-Object EasyButton; $ba.Text = 'ATIVAR'; $ba.SetDestaque($true); $ba.Font = New-Object Drawing.Font 'Segoe UI', 10.5, ([Drawing.FontStyle]::Bold)
+  $ba.Size = New-Object Drawing.Size 200, 44; $ba.Location = New-Object Drawing.Point 20, 274
+  $bx = New-Object EasyButton; $bx.Text = 'SAIR'; $bx.Size = New-Object Drawing.Size 160, 44; $bx.Location = New-Object Drawing.Point 250, 274
+  $ba.Add_Click({
+    if ((Es-Normaliza $tc.Text) -eq $esperado) {
+      New-Item -ItemType Directory -Force $CfgDir | Out-Null
+      Set-Content -LiteralPath $licFile -Value (Es-Normaliza $tc.Text) -Encoding ASCII
+      $script:LicOk = $true; $f.Close()
+    } else { [void][Windows.Forms.MessageBox]::Show('Codigo errado para este computador. Confirme que copiou bem o numero e o codigo.', 'EasyScan', 'OK', 'Warning') }
+  })
+  $bx.Add_Click({ $script:LicOk = $false; $f.Close() })
+  $f.Controls.AddRange(@($t1, $l2, $tx, $bc, $l3, $tc, $ba, $bx))
+  [void]$f.ShowDialog()
+  return $script:LicOk
+}
+function Es-Desbloqueado { return ((Es-Licenciado) -or (Es-ValidadeOk)) }
+function Es-ProtegidoAtivo { return ($EsProtegido -or ($script:Cfg.tgGate -eq 'True')) }
+# o que fazer quando a avaliacao termina: pedir codigo OU, se os avisos estiverem ligados, pedir autorizacao
+function Pedir-Desbloqueio {
+  if ($script:Cfg.tgGate -eq 'True') { return (Portao-Telegram) }
+  if ($EsProtegido) { return (Pedir-Ativacao) }
+  return $true
+}
+function Verificar-Licenca {
+  if (-not (Es-ProtegidoAtivo)) { return $true }
+  if (Es-Desbloqueado) { return $true }
+  if ((Es-UsoSeg) -lt $EsTrialSeg) { return $true }   # primeiras 3 horas: livre, sem pedir nada
+  return (Pedir-Desbloqueio)
+}
+function LEGACY_Verificar {
+  $f = New-Object EasyForm; $f.Titulo = 'ATIVACAO'; $f.Text = 'EasyScan - ativacao'; $f.ClientSize = New-Object Drawing.Size 430, 340
+  $lg = New-Object EasyLogo; $lg.Size = New-Object Drawing.Size 70, 66; $lg.Location = New-Object Drawing.Point 20, 50; $f.Controls.Add($lg)
+  $t1 = New-Object Windows.Forms.Label; $t1.Size = New-Object Drawing.Size 300, 58; $t1.Location = New-Object Drawing.Point 104, 48
+  $t1.Font = New-Object Drawing.Font 'Segoe UI', 9.5; $t1.Text = 'Este computador ainda nao esta ativado. Envie o numero abaixo a quem lhe deu o EasyScan e escreva o codigo que receber.'
+  $l2 = New-Object Windows.Forms.Label; $l2.AutoSize = $true; $l2.Font = New-Object Drawing.Font 'Segoe UI', 9, ([Drawing.FontStyle]::Bold); $l2.Location = New-Object Drawing.Point 20, 122; $l2.Text = 'Numero deste computador:'
+  $tx = New-Object Windows.Forms.TextBox; $tx.ReadOnly = $true; $tx.Text = $fp; $tx.Font = New-Object Drawing.Font 'Consolas', 12, ([Drawing.FontStyle]::Bold)
+  $tx.Location = New-Object Drawing.Point 20, 144; $tx.Width = 298; $tx.TextAlign = 'Center'
+  $bc = New-Object EasyButton; $bc.Text = 'COPIAR'; $bc.Size = New-Object Drawing.Size 88, 30; $bc.Location = New-Object Drawing.Point 322, 144
+  $bc.Add_Click({ try { [Windows.Forms.Clipboard]::SetText($fp) } catch { } })
+  $l3 = New-Object Windows.Forms.Label; $l3.AutoSize = $true; $l3.Font = $l2.Font; $l3.Location = New-Object Drawing.Point 20, 192; $l3.Text = 'Codigo de ativacao:'
+  $tc = New-Object Windows.Forms.TextBox; $tc.Font = New-Object Drawing.Font 'Consolas', 12, ([Drawing.FontStyle]::Bold)
+  $tc.Location = New-Object Drawing.Point 20, 214; $tc.Width = 390; $tc.CharacterCasing = 'Upper'
+  $script:LicOk = $false
+  $ba = New-Object EasyButton; $ba.Text = 'ATIVAR'; $ba.SetDestaque($true); $ba.Font = New-Object Drawing.Font 'Segoe UI', 10.5, ([Drawing.FontStyle]::Bold)
+  $ba.Size = New-Object Drawing.Size 200, 44; $ba.Location = New-Object Drawing.Point 20, 266
+  $bx = New-Object EasyButton; $bx.Text = 'SAIR'; $bx.Size = New-Object Drawing.Size 160, 44; $bx.Location = New-Object Drawing.Point 250, 266
+  $ba.Add_Click({
+    if ((Es-Normaliza $tc.Text) -eq $esperado) {
+      New-Item -ItemType Directory -Force $CfgDir | Out-Null
+      Set-Content -LiteralPath $licFile -Value (Es-Normaliza $tc.Text) -Encoding ASCII
+      $script:LicOk = $true; $f.Close()
+    } else { [void][Windows.Forms.MessageBox]::Show('Codigo errado para este computador. Confirme que copiou bem o numero e o codigo.', 'EasyScan', 'OK', 'Warning') }
+  })
+  $bx.Add_Click({ $script:LicOk = $false; $f.Close() })
+  $f.Controls.AddRange(@($t1, $l2, $tx, $bc, $l3, $tc, $ba, $bx))
+  [void]$f.ShowDialog()
+  return $script:LicOk
+}
+# =====================================================================================================
+
+# ============================ TELEGRAM (aviso e autorizacao, sem servidor) ============================
+function Telegram-Api([string]$metodo, [hashtable]$corpo) {
+  $tok = $script:Cfg.tgToken
+  if (-not $tok) { throw 'Falta o codigo de ligacao nas DEFINICOES.' }
+  $u = "https://api.telegram.org/bot$tok/$metodo"
+  return Invoke-RestMethod -Uri $u -Method Post -TimeoutSec 65 -ContentType 'application/json; charset=utf-8' -Body ($corpo | ConvertTo-Json -Depth 6 -Compress)
+}
+function Telegram-Enviar([string]$texto) {
+  if (-not $script:Cfg.tgChat) { throw 'Falta o destino dos avisos nas DEFINICOES.' }
+  $r = Telegram-Api 'sendMessage' @{ chat_id = $script:Cfg.tgChat; text = $texto }
+  return [bool]$r.ok
+}
+function Telegram-DescobrirChat {
+  # le a conversa mais recente e devolve o chat id (depois de enviar /start ao bot)
+  $up = Telegram-Api 'getUpdates' @{ timeout = 0 }
+  $ult = $up.result | Select-Object -Last 1
+  if ($ult.message) { return "$($ult.message.chat.id)" }
+  if ($ult.callback_query) { return "$($ult.callback_query.message.chat.id)" }
+  return ''
+}
+$script:TgDur = @(@{ t = '1 dia'; d = 1 }, @{ t = '1 semana'; d = 7 }, @{ t = '1 mes'; d = 30 }, @{ t = '6 meses'; d = 180 }, @{ t = '1 ano'; d = 365 }, @{ t = 'Nao'; d = 0 })
+function TgDurTexto([int]$d) { foreach ($x in $script:TgDur) { if ($x.d -eq $d) { return $x.t } }; return "$d dias" }
+function Telegram-Autorizar([string]$nome) {
+  if (-not $script:Cfg.tgChat) { throw 'Falta o destino dos avisos nas DEFINICOES.' }
+  $row1 = @(); $row2 = @()
+  for ($j = 0; $j -lt 3; $j++) { $row1 += @{ text = $script:TgDur[$j].t; callback_data = "$($script:TgDur[$j].d)" } }
+  for ($j = 3; $j -lt 6; $j++) { $row2 += @{ text = $script:TgDur[$j].t; callback_data = "$($script:TgDur[$j].d)" } }
+  $kb = @{ inline_keyboard = @($row1, $row2) }
+  $base = $script:Cfg.tgMensagem; if (-not $base) { $base = 'Pedido de acesso ao EasyScan' }
+  $txt = "EasyScan - pedido de acesso`nNome: $nome`nPC: $env:COMPUTERNAME`n$base`nQuanto tempo autoriza?"
+  $msg = Telegram-Api 'sendMessage' @{ chat_id = $script:Cfg.tgChat; text = $txt; reply_markup = $kb }
+  if (-not $msg.ok) { throw 'Nao consegui enviar o pedido.' }
+  $msgId = $msg.result.message_id
+  $fim = [DateTime]::UtcNow.AddMinutes(5); $offset = 0
+  while ([DateTime]::UtcNow -lt $fim) {
+    $up = $null
+    try { $up = Telegram-Api 'getUpdates' @{ offset = $offset; timeout = 20 } } catch { Start-Sleep -Seconds 2; continue }
+    foreach ($u in $up.result) {
+      $offset = $u.update_id + 1
+      $cq = $u.callback_query
+      if ($cq -and $cq.message.message_id -eq $msgId) {
+        $dias = [int]$cq.data
+        try { [void](Telegram-Api 'answerCallbackQuery' @{ callback_query_id = $cq.id; text = 'Recebido' }) } catch { }
+        $resp = if ($dias -gt 0) { 'autorizado: ' + (TgDurTexto $dias) } else { 'recusado' }
+        try { [void](Telegram-Api 'editMessageText' @{ chat_id = $script:Cfg.tgChat; message_id = $msgId; text = "$txt`n`n-> $resp" }) } catch { }
+        return $dias
+      }
+    }
+  }
+  throw 'Sem resposta (passaram 5 minutos).'
+}
+# janela onde a pessoa escreve o nome para pedir acesso
+function Pedir-Nome {
+  $f = New-Object EasyForm; $f.Titulo = 'PEDIR ACESSO'; $f.ClientSize = New-Object Drawing.Size 380, 210
+  $lg = New-Object EasyLogo; $lg.Size = New-Object Drawing.Size 60, 58; $lg.Location = New-Object Drawing.Point 20, 50; $f.Controls.Add($lg)
+  $l = New-Object Windows.Forms.Label; $l.Text = 'Escreva o seu nome para pedir acesso:'; $l.AutoSize = $true
+  $l.Font = New-Object Drawing.Font 'Segoe UI', 9.5; $l.Location = New-Object Drawing.Point 96, 60
+  $tb = New-Object Windows.Forms.TextBox; $tb.Text = $script:Cfg.tgNome; $tb.Font = New-Object Drawing.Font 'Segoe UI', 12
+  $tb.Location = New-Object Drawing.Point 96, 90; $tb.Width = 260
+  $script:NomeVal = $null
+  $ok = New-Object EasyButton; $ok.Text = 'PEDIR'; $ok.SetDestaque($true); $ok.Size = New-Object Drawing.Size 170, 40; $ok.Location = New-Object Drawing.Point 20, 150
+  $cx = New-Object EasyButton; $cx.Text = 'SAIR'; $cx.Size = New-Object Drawing.Size 170, 40; $cx.Location = New-Object Drawing.Point 198, 150
+  $ok.Add_Click({ if ($tb.Text.Trim()) { $script:NomeVal = $tb.Text.Trim(); $f.Close() } })
+  $cx.Add_Click({ $script:NomeVal = $null; $f.Close() })
+  $f.Controls.AddRange(@($l, $tb, $ok, $cx)); $tb.Select()
+  [void]$f.ShowDialog()
+  return $script:NomeVal
+}
+function Portao-Telegram {
+  if ($script:Cfg.tgGate -ne 'True') { return $true }
+  $val = Join-Path $CfgDir 'validade.dat'
+  if (Es-ValidadeOk) { return $true }
+  if ((Es-UsoSeg) -lt $EsTrialSeg) { return $true }   # ainda na avaliacao: nao pede o nome
+  $nome = Pedir-Nome
+  if (-not $nome) { return $false }
+  try {
+    $dias = Telegram-Autorizar $nome
+    if ($dias -gt 0) {
+      (Get-Date).AddDays($dias).ToString('o') | Set-Content -LiteralPath $val -Encoding ASCII
+      $script:Cfg.tgNome = $nome; Gravar-Config
+      [void][Windows.Forms.MessageBox]::Show("Acesso autorizado por $(TgDurTexto $dias).", 'EasyScan', 'OK', 'Information'); return $true
+    }
+    [void][Windows.Forms.MessageBox]::Show('Pedido recusado.', 'EasyScan', 'OK', 'Information'); return $false
+  } catch {
+    [void][Windows.Forms.MessageBox]::Show("Nao foi possivel pedir autorizacao:`n$($_.Exception.Message)", 'EasyScan', 'OK', 'Warning'); return $false
+  }
+}
+# =====================================================================================================
+
+# ------------------------------------------------------------------ utilitarios
+$script:Ocupado = $false; $script:Parar = $false; $script:Fila = New-Object System.Collections.ArrayList
+
+function Log([string]$t) {
+  $linha = (Get-Date -Format 'HH:mm:ss') + '  ' + $t
+  try { Add-Content -LiteralPath $LogFile -Value $linha -Encoding UTF8 } catch { }
+  if ($script:txtLog) { $script:txtLog.AppendText($linha + [Environment]::NewLine); $script:txtLog.ScrollToCaret() }
+  [System.Windows.Forms.Application]::DoEvents()
+}
+function Esperar([int]$ms) {
+  $fim = [DateTime]::UtcNow.AddMilliseconds($ms)
+  do { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 40 } while ([DateTime]::UtcNow -lt $fim)
+  if ($script:Parar) { throw 'Parado pelo utilizador.' }
+}
+function Progresso([int]$p) { if ($script:barra) { $script:barra.Value = $p }; [System.Windows.Forms.Application]::DoEvents() }
+
+function Limpar-Nome([string]$n) {
+  if (-not $n) { return '' }
+  $d = $n.Normalize([Text.NormalizationForm]::FormD)
+  $sb = New-Object Text.StringBuilder
+  foreach ($ch in $d.ToCharArray()) { if ([Globalization.CharUnicodeInfo]::GetUnicodeCategory($ch) -ne 'NonSpacingMark') { [void]$sb.Append($ch) } }
+  $s = ($sb.ToString().ToLower() -replace '[^a-z0-9]+', '_').Trim('_')
+  if ($s.Length -gt 40) { $s = $s.Substring(0, 40).Trim('_') }
+  return $s
+}
+function Caminho-Livre([string]$dir, [string]$nome, [string]$ext) {
+  $p = Join-Path $dir ($nome + $ext); $i = 2
+  while (Test-Path -LiteralPath $p) { $p = Join-Path $dir ('{0}_{1}{2}' -f $nome, $i, $ext); $i++ }
+  return $p
+}
+# Escala para chegar aos 4K (4096 px no lado maior) sempre que possivel: 2x, 3x ou 4x
+function Escala([int]$lado, [bool]$youcam) {
+  if ($youcam) { if ($lado * 2 -ge $Max4K) { return 2 } else { return 4 } }
+  $s = [Math]::Ceiling($Max4K / [double]$lado)
+  return [int][Math]::Max(2, [Math]::Min(4, $s))
+}
+function Tamanho-Png([string]$pt) { $i = [Drawing.Image]::FromFile($pt); try { return @([int]$i.Width, [int]$i.Height) } finally { $i.Dispose() } }
+function Redim-Png([string]$src, [string]$dst, [int]$long) {
+  $img = [Drawing.Image]::FromFile($src)
+  try {
+    $fac = [double]$long / [Math]::Max($img.Width, $img.Height)
+    $w = [int][Math]::Max(1, [Math]::Round($img.Width * $fac)); $h = [int][Math]::Max(1, [Math]::Round($img.Height * $fac))
+    $b = New-Object Drawing.Bitmap $w, $h, ([Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $g = [Drawing.Graphics]::FromImage($b)
+    $g.CompositingMode = [Drawing.Drawing2D.CompositingMode]::SourceCopy
+    $g.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $g.PixelOffsetMode = [Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+    $g.DrawImage($img, 0, 0, $w, $h); $g.Dispose()
+    $b.Save($dst, [Drawing.Imaging.ImageFormat]::Png); $b.Dispose()
+  } finally { $img.Dispose() }
+}
+
+# ------------------------------------------------------------------ Claude: nome da imagem e se tem texto
+function Imagem-Base64([string]$png) {
+  $img = [Drawing.Image]::FromFile($png)
+  try {
+    $f = [Math]::Min(1.0, 1024.0 / [Math]::Max($img.Width, $img.Height))
+    $w = [int][Math]::Max(1, $img.Width * $f); $h = [int][Math]::Max(1, $img.Height * $f)
+    $bmp = New-Object Drawing.Bitmap $w, $h
+    $g = [Drawing.Graphics]::FromImage($bmp)
+    $g.Clear([Drawing.Color]::FromArgb(128, 128, 128))   # cinzento: ve-se texto branco e preto
+    $g.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $g.DrawImage($img, 0, 0, $w, $h); $g.Dispose()
+    $ms = New-Object IO.MemoryStream
+    $enc = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
+    $ep = New-Object Drawing.Imaging.EncoderParameters 1
+    $ep.Param[0] = New-Object Drawing.Imaging.EncoderParameter([Drawing.Imaging.Encoder]::Quality, [long]85)
+    $bmp.Save($ms, $enc, $ep); $bmp.Dispose()
+    return [Convert]::ToBase64String($ms.ToArray())
+  } finally { $img.Dispose() }
+}
+function Analisar-Imagem([string]$png) {
+  $key = $script:Cfg.anthropicKey; if (-not $key) { $key = $env:ANTHROPIC_API_KEY }
+  if (-not $key) { return $null }
+  $pedido = 'Esta imagem foi extraida de um ficheiro de design grafico (CorelDRAW). Responde APENAS com JSON, sem mais nada: ' +
+            '{"nome": "nome curto do que a imagem mostra, 2 a 4 palavras em portugues, minusculas, sem acentos, separadas por _", ' +
+            '"tipo": "foto" ou "grafico" ou "texto"}. Usa "texto" quando o importante da imagem e texto legivel ' +
+            '(letras, palavras, numeros, logotipos com palavras); "grafico" para ilustracoes, icones e desenhos; "foto" para fotografias.'
+  $corpo = @{
+    model = $script:Cfg.modelo; max_tokens = 200
+    messages = @(@{ role = 'user'; content = @(
+      @{ type = 'image'; source = @{ type = 'base64'; media_type = 'image/jpeg'; data = (Imagem-Base64 $png) } },
+      @{ type = 'text'; text = $pedido }) })
+  } | ConvertTo-Json -Depth 10 -Compress
+  $r = Invoke-RestMethod -Uri 'https://api.anthropic.com/v1/messages' -Method Post -TimeoutSec 90 `
+        -Headers @{ 'x-api-key' = $key; 'anthropic-version' = '2023-06-01' } `
+        -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($corpo))
+  $txt = ($r.content | Where-Object { $_.type -eq 'text' } | Select-Object -First 1).text
+  if ($txt -notmatch '\{[\s\S]*\}') { return $null }
+  $j = $Matches[0] | ConvertFrom-Json
+  $tipo = "$($j.tipo)".ToLower(); if ($tipo -notin @('foto', 'grafico', 'texto')) { $tipo = 'foto' }
+  return @{ nome = (Limpar-Nome "$($j.nome)"); tipo = $tipo }
+}
+
+# ------------------------------------------------------------------ motor 1: Upscayl (gratuito, sem conta, no proprio PC)
+# Usa a pasta upscayl\ ao lado do programa; o que faltar vai buscar ao Upscayl instalado ou ao GitHub (so na 1a vez)
+$UpsGit = 'https://raw.githubusercontent.com/upscayl/upscayl/a00d55fee90e0f9435d5eaa86e76700df8199af8/resources/'
+function Preparar-Upscayl {
+  $precisa = @('win/bin/upscayl-bin.exe', 'win/bin/vcomp140.dll',
+               'models/upscayl-standard-4x.param', 'models/upscayl-standard-4x.bin',
+               'models/ultrasharp-4x.param', 'models/ultrasharp-4x.bin',
+               'models/digital-art-4x.param', 'models/digital-art-4x.bin',
+               'models/high-fidelity-4x.param', 'models/high-fidelity-4x.bin')
+  $instalado = @((Join-Path $env:LOCALAPPDATA 'Programs\Upscayl\resources'), (Join-Path $env:ProgramFiles 'Upscayl\resources'))
+  foreach ($r in $precisa) {
+    $nome = Split-Path $r -Leaf
+    $dest = if ($r -like 'models/*') { Join-Path $UpsModels $nome } else { Join-Path (Split-Path $UpsBin) $nome }
+    if ((Test-Path -LiteralPath $dest) -and (Get-Item -LiteralPath $dest).Length -gt 0) { continue }
+    New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
+    $copiado = $false
+    foreach ($base in $instalado) {
+      $src = Join-Path $base ($r -replace '/', '\')
+      if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination $dest -Force; $copiado = $true; break }
+    }
+    if (-not $copiado) {
+      Log "  A preparar o motor (so na primeira vez)..."
+      $tmpf = $dest + '.part'
+      $wc = New-Object Net.WebClient
+      $t = $wc.DownloadFileTaskAsync($UpsGit + $r, $tmpf)
+      while (-not $t.IsCompleted) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
+      if ($t.IsFaulted) { Remove-Item $tmpf -ErrorAction SilentlyContinue; throw "Nao consegui descarregar $nome : $($t.Exception.InnerException.Message)" }
+      Move-Item -LiteralPath $tmpf -Destination $dest -Force
+    }
+  }
+}
+
+function Modelo-Auto([string]$tipo) { switch ($tipo) { 'texto' { 'ultrasharp-4x' } 'grafico' { 'digital-art-4x' } default { 'upscayl-standard-4x' } } }
+function Rotulo([string]$k) {
+  switch ($k) { 'auto' { 'AUTO' } 'upscayl-standard-4x' { 'NOVA' } 'ultrasharp-4x' { 'LUMA' }
+                'digital-art-4x' { 'VIVID' } 'high-fidelity-4x' { 'PRIME' } 'youcam' { 'ZENIT' } default { $k } }
+}
+function Melhorar-Upscayl([string]$png, [string]$modelo, [int]$escala, [string]$saida) {
+  if (-not $script:UpsPronto) { Preparar-Upscayl; $script:UpsPronto = $true }
+  $err = $saida + '.err.txt'
+  $a = @('-i', "`"$png`"", '-o', "`"$saida`"", '-z', '4', '-s', "$escala", '-m', "`"$UpsModels`"", '-n', $modelo, '-f', 'png')
+  $p = Start-Process -FilePath $UpsBin -ArgumentList $a -WorkingDirectory (Split-Path $UpsBin) -WindowStyle Hidden -PassThru -RedirectStandardError $err
+  while (-not $p.HasExited) {
+    try { Esperar 250 } catch { try { $p.Kill() } catch { }; throw }
+  }
+  if (-not (Test-Path -LiteralPath $saida) -or (Get-Item -LiteralPath $saida).Length -eq 0) {
+    $m = ''; if (Test-Path $err) { $m = (Get-Content -LiteralPath $err -Raw) -replace '\s+', ' ' }
+    if ($m -match 'vulkan|gpu') { $m = 'placa grafica sem suporte Vulkan - use o motor YouCam neste PC. ' + $m }
+    throw "Upscayl falhou: $m"
+  }
+}
+
+# ------------------------------------------------------------------ motor 2: YouCam no Chrome (perfil proprio do EasyScan)
+$script:Page = $null; $script:Browser = $null; $script:DlDir = $null
+
+function Procurar-Chrome {
+  $l = @($script:Cfg.chrome,
+         (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'),
+         (Join-Path ${env:ProgramFiles(x86)} 'Google\Chrome\Application\chrome.exe'),
+         (Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe'))
+  foreach ($c in $l) { if ($c -and (Test-Path -LiteralPath $c)) { return $c } }
+  try { $r = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe' -ErrorAction Stop).'(default)'; if ($r -and (Test-Path $r)) { return $r } } catch { }
+  throw 'Nao encontrei o Google Chrome. Indique o caminho do chrome.exe nas DEFINICOES.'
+}
+function JsonGet([string]$url) { return Invoke-RestMethod -Uri $url -TimeoutSec 3 }
+function Ev([string]$js, [int]$t = 30) {
+  $p = @{ expression = $js; returnByValue = $true; awaitPromise = $true } | ConvertTo-Json -Compress
+  $r = $script:Page.Call('Runtime.evaluate', $p, $t) | ConvertFrom-Json
+  if ($r.error) { throw "Chrome: $($r.error.message)" }
+  if ($r.result.exceptionDetails) { throw "Pagina: $($r.result.exceptionDetails.exception.description)" }
+  return $r.result.result.value
+}
+function Esperar-Js([string]$js, [int]$seg, [string]$oque) {
+  $fim = [DateTime]::UtcNow.AddSeconds($seg)
+  while ([DateTime]::UtcNow -lt $fim) {
+    $v = $null; try { $v = Ev $js 15 } catch { }
+    if ($v -and "$v" -ne 'False') { return $v }
+    Esperar 700
+  }
+  throw "O YouCam demorou demasiado ($oque)."
+}
+
+function Abrir-Chrome([string]$dlDir) {
+  $ver = $null; try { $ver = JsonGet "http://127.0.0.1:$CdpPort/json/version" } catch { }
+  if (-not $ver) {
+    $chrome = Procurar-Chrome
+    $perfil = Join-Path $env:LOCALAPPDATA 'EasyScan\ChromeYouCam'
+    New-Item -ItemType Directory -Force $perfil | Out-Null
+    $a = @("--remote-debugging-port=$CdpPort", '--remote-allow-origins=*', "--user-data-dir=`"$perfil`"",
+           '--no-first-run', '--no-default-browser-check', '--window-size=1280,900', 'about:blank')
+    Start-Process -FilePath $chrome -ArgumentList $a | Out-Null
+    for ($i = 0; $i -lt 60 -and -not $ver; $i++) { Esperar 500; try { $ver = JsonGet "http://127.0.0.1:$CdpPort/json/version" } catch { } }
+    if (-not $ver) { throw 'O Chrome nao arrancou com o controlo remoto ligado.' }
+  }
+  $script:Browser = New-Object Cdp; $script:Browser.Connect($ver.webSocketDebuggerUrl)
+  [void]$script:Browser.Call('Browser.setDownloadBehavior', (@{ behavior = 'allow'; downloadPath = $dlDir; eventsEnabled = $false } | ConvertTo-Json -Compress), 15)
+  $tab = Invoke-RestMethod -Method Put -Uri "http://127.0.0.1:$CdpPort/json/new?about:blank" -TimeoutSec 5
+  $script:Page = New-Object Cdp; $script:Page.Connect($tab.webSocketDebuggerUrl)
+  $script:TabId = $tab.id; $script:DlDir = $dlDir
+  [void]$script:Page.Call('Page.enable', '{}', 10)
+}
+function Fechar-Chrome {
+  try { if ($script:Browser) { [void]$script:Browser.Call('Browser.close', '{}', 5) } } catch { }
+  foreach ($c in @($script:Page, $script:Browser)) { if ($c) { $c.Dispose() } }
+  $script:Page = $null; $script:Browser = $null
+}
+function Abrir-YouCam {
+  [void]$script:Page.Call('Page.navigate', (@{ url = $YceUrl } | ConvertTo-Json -Compress), 30)
+  Esperar 1500
+  [void](Esperar-Js "document.readyState==='complete' && !!document.getElementById('interaction-tool-bar-main-file-input')" 60 'abrir a pagina')
+}
+function Garantir-Login {
+  $js = "[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Sair')"
+  for ($i = 0; $i -lt 3; $i++) {
+    if (Ev $js) { return }
+    [void][Windows.Forms.MessageBox]::Show(
+      "Na janela que abriu, inicie sessao com a conta da empresa (so e preciso fazer isto uma vez neste PC)." + [Environment]::NewLine + "Depois carregue em OK.",
+      'EasyScan', 'OK', 'Information')
+    Abrir-YouCam
+  }
+  throw 'Sem sessao iniciada no YouCam.'
+}
+
+$JS_MODO = @'
+(async()=>{const want='@MODO@';const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+ const st=document.querySelector('[class*=DropdownButton_stackedText]'); if(!st) return 'sem_lista';
+ const cur=()=>{const l=[...st.querySelectorAll('*')].filter(e=>e.children.length==0);return (l.length?l[0]:st).textContent.trim();};
+ if(cur()===want) return 'ok';
+ st.click(); await sleep(600);
+ const it=[...document.querySelectorAll('[class*=DropdownItem] *')].find(e=>e.children.length==0&&e.textContent.trim()===want);
+ if(!it) return 'sem_opcao'; it.click(); await sleep(700);
+ return cur()===want?'ok':'nao_mudou';})()
+'@
+$JS_ESCALA = @'
+(()=>{const b=[...document.querySelectorAll('button[class*=option-chips_option]')].find(x=>x.textContent.trim()==='@ESC@x');
+ if(!b) return 'sem_botao'; if(b.disabled) return 'desativado'; if(!/selected/.test(b.className)) b.click(); return 'ok';})()
+'@
+$JS_APRIMORAR = @'
+(()=>{const b=[...document.querySelectorAll('*')].filter(e=>e.children.length==0&&e.textContent.trim()==='Aprimorar').map(e=>e.closest('button')).find(x=>x&&!x.disabled);
+ if(!b) return 'sem_botao'; b.click(); return 'ok';})()
+'@
+$JS_FEITO = @'
+(()=>{if([...document.querySelectorAll('*')].some(e=>e.children.length==0&&e.textContent.trim()==='Aprimorado')) return 'ok';
+ const t=[...document.querySelectorAll('[role=alert],[class*=toast],[class*=Toast],[class*=error]')].map(e=>e.textContent.trim()).filter(x=>x).join(' ');
+ return t&&/erro|falh|tente|error|cr[ée]dito/i.test(t)?'erro: '+t.slice(0,150):'';})()
+'@
+$JS_BAIXAR = @'
+(async()=>{const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+ const top=document.querySelector('button[class*=color-button_download]'); if(!top) return 'sem_baixar';
+ top.click(); let inp=null; for(let i=0;i<40&&!inp;i++){await sleep(250);inp=document.querySelector('input[class*=filename_input]');}
+ if(!inp) return 'sem_janela';
+ Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(inp,'@NOME@');
+ inp.dispatchEvent(new Event('input',{bubbles:true})); inp.dispatchEvent(new Event('change',{bubbles:true}));
+ const fmt=[...document.querySelectorAll('[class*=format-selector_format]')].find(e=>e.textContent.trim()==='PNG'); if(!fmt) return 'sem_png';
+ fmt.click(); await sleep(300);
+ const q=[...document.querySelectorAll('[class*=quality-picker_quality]')].find(e=>e.textContent.trim()==='Alta'); if(q){q.click(); await sleep(200);}
+ const go=document.querySelector('button[class*=download-modal_button]'); if(!go) return 'sem_botao';
+ go.click(); return 'ok';})()
+'@
+
+function Melhorar-YouCam([string]$png, [string]$tipo, [int]$escala, [string]$etiqueta) {
+  $modo = 'Foto'; if ($tipo -eq 'texto') { $modo = 'Texto' }
+  Abrir-YouCam
+  # enviar a imagem para o campo de ficheiro da pagina
+  $doc = $script:Page.Call('DOM.getDocument', '{"depth":0}', 15) | ConvertFrom-Json
+  $q = $script:Page.Call('DOM.querySelector', (@{ nodeId = $doc.result.root.nodeId; selector = '#interaction-tool-bar-main-file-input' } | ConvertTo-Json -Compress), 15) | ConvertFrom-Json
+  if (-not $q.result.nodeId) { throw 'Nao encontrei o botao "Enviar imagem" do YouCam.' }
+  [void]$script:Page.Call('DOM.setFileInputFiles', (@{ files = @($png); nodeId = $q.result.nodeId } | ConvertTo-Json -Compress), 30)
+  [void](Esperar-Js "!!document.querySelector('button[class*=option-chips_option]')" 90 'carregar a imagem')
+  Esperar 500
+  $r = Ev ($JS_MODO -replace '@MODO@', $modo); if ($r -ne 'ok') { throw "Nao consegui escolher o modo $modo ($r)." }
+  $r = Ev ($JS_ESCALA -replace '@ESC@', $escala)
+  if ($r -eq 'desativado' -and $escala -eq 4) { $escala = 2; $r = Ev ($JS_ESCALA -replace '@ESC@', 2) }
+  if ($r -ne 'ok') { throw "Nao consegui escolher ${escala}x ($r)." }
+  $r = Ev $JS_APRIMORAR; if ($r -ne 'ok') { throw "Nao consegui carregar em Aprimorar ($r)." }
+  $fim = [DateTime]::UtcNow.AddSeconds(300)
+  while ($true) {
+    Esperar 1500
+    $v = ''; try { $v = Ev $JS_FEITO 15 } catch { }
+    if ($v -eq 'ok') { break }
+    if ($v -like 'erro*') { throw "YouCam: $v" }
+    if ([DateTime]::UtcNow -gt $fim) { throw 'O YouCam demorou mais de 5 minutos a melhorar.' }
+  }
+  Get-ChildItem -LiteralPath $script:DlDir -Filter "$etiqueta*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+  $r = Ev ($JS_BAIXAR -replace '@NOME@', $etiqueta); if ($r -ne 'ok') { throw "Nao consegui descarregar ($r)." }
+  $fim = [DateTime]::UtcNow.AddSeconds(180)
+  while ([DateTime]::UtcNow -lt $fim) {
+    Esperar 700
+    $f = Get-ChildItem -LiteralPath $script:DlDir -Filter "$etiqueta*" -ErrorAction SilentlyContinue |
+         Where-Object { $_.Extension -notin @('.crdownload', '.tmp') -and $_.Length -gt 0 } | Select-Object -First 1
+    if ($f) { Esperar 500; return @{ ficheiro = $f.FullName; modo = "$modo ${escala}x" } }
+  }
+  throw 'O ficheiro do YouCam nao chegou a ser descarregado.'
+}
+
+# ------------------------------------------------------------------ correr um motor (Upscayl ou YouCam)
+function Preparar-YouCam([string]$tmp) {
+  $dl = Join-Path $tmp 'youcam'; New-Item -ItemType Directory -Force $dl | Out-Null
+  if (-not $script:Page) { Abrir-Chrome $dl; Abrir-YouCam; Garantir-Login }
+  elseif ($script:DlDir -ne $dl) {
+    $script:DlDir = $dl
+    [void]$script:Browser.Call('Browser.setDownloadBehavior', (@{ behavior = 'allow'; downloadPath = $dl; eventsEnabled = $false } | ConvertTo-Json -Compress), 15)
+  }
+}
+function Correr-Motor([string]$k, [string]$png, [string]$tipo, [int]$w, [int]$h, [string]$tmp, [string]$nn) {
+  $lado = [Math]::Max($w, $h)
+  # imagem pequena: aumentar ate ~4K; imagem ja grande: so dar um toque, manter o tamanho
+  $finalLong = if ($lado -lt $Max4K) { [int][Math]::Min($Max4K, $lado * 4) } else { $lado }
+  if ($k -eq 'youcam') {
+    if ($lado -gt $Max4K) { throw "O YouCam nao aceita imagens com mais de 4096 px (esta tem $lado px). Use um motor Upscayl." }
+    Preparar-YouCam $tmp
+    $r = @(Melhorar-YouCam $png $tipo (Escala $lado $true) ("yce_bitmap_$nn"))[-1]
+    $out = $r.ficheiro; $como = "MODO 5 $($r.modo)"
+  } else {
+    $src = $png; $srcLado = $lado
+    if ($lado -gt $Max4K) { $src = Join-Path $tmp ('in_{0}.png' -f $nn); Redim-Png $png $src $Max4K; $srcLado = $Max4K }
+    $esc = [int][Math]::Max(2, [Math]::Min(4, [Math]::Ceiling($finalLong / [double]$srcLado)))
+    $out = Join-Path $tmp ('r_{0}_{1}.png' -f $nn, $k)
+    Melhorar-Upscayl $src $k $esc $out
+    $como = "$(Rotulo $k) ${esc}x"
+  }
+  # ajustar ao tamanho final (reduz o 2x/4x que passou do alvo, ou repoe o tamanho original nas grandes)
+  $dim = Tamanho-Png $out
+  if ([Math]::Max($dim[0], $dim[1]) -ne $finalLong) {
+    $fin = Join-Path $tmp ('f_{0}_{1}.png' -f $nn, $k); Redim-Png $out $fin $finalLong
+    Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue; $out = $fin
+  }
+  return @{ ficheiro = $out; como = $como }
+}
+function Escolher-Pre([string]$motor, [string]$tipo, $resultados) {
+  $k = $motor; if ($k -eq 'auto') { $k = Modelo-Auto $tipo }
+  if ($resultados.Contains($k)) { return $k }
+  $a = Modelo-Auto $tipo; if ($resultados.Contains($a)) { return $a }
+  return @($resultados.Keys)[0]
+}
+
+# ------------------------------------------------------------------ janela de comparacao ANTES / DEPOIS
+function Cmp-Gerar([string]$k) {
+  $C = $script:Cmp
+  if ($C.imgs.ContainsKey($k)) { return $true }
+  $C.info.Text = "A gerar $(Rotulo $k)... aguarde (pode carregar em PARAR)"; [Windows.Forms.Application]::DoEvents()
+  foreach ($bb in $C.btns.Values) { $bb.Enabled = $false }
+  $C.gerando = $true
+  try {
+    $r = @(Correr-Motor $k $C.png $C.tipo $C.w $C.h $C.tmp $C.nn)[-1]
+    [void]$C.gerados.Add($r.ficheiro); $C.res[$k] = $r
+    $img = [ES]::Load($r.ficheiro); $C.imgs[$k] = $img
+    if ($img.Width * $img.Height -gt $C.fw * $C.fh) { $C.fw = $img.Width; $C.fh = $img.Height; $C.ba.SetFrame($img.Width, $img.Height) }
+    return $true
+  } catch {
+    $C.info.Text = "$(Rotulo $k) nao deu: $($_.Exception.Message)"; return $false
+  } finally {
+    $C.gerando = $false
+    foreach ($bb in $C.btns.Values) { $bb.Enabled = $true }
+  }
+}
+function Cmp-Direita([string]$k) {
+  $C = $script:Cmp
+  if (-not (Cmp-Gerar $k)) { return }
+  $C.modelo = $k
+  $C.ba.SetRight($C.imgs[$k], 'DEPOIS - ' + (Rotulo $k))
+  foreach ($kk in @($C.btns.Keys)) { $C.btns[$kk].SetDestaque($kk -eq $k) }
+  $b = $C.imgs[$k]; $o = $C.imgs['original']
+  $C.info.Text = ('{0}   ->   {1}x{2} px   (original {3}x{4})' -f $C.res[$k].como, $b.Width, $b.Height, $o.Width, $o.Height)
+}
+function Cmp-Esquerda([int]$i) {
+  $C = $script:Cmp; $k = $C.esq[$i]
+  if ($k -eq 'original') { $C.ba.SetLeft($C.imgs['original'], 'ANTES') }
+  else { if (Cmp-Gerar $k) { $C.ba.SetLeft($C.imgs[$k], (Rotulo $k)) } }
+}
+function Cmp-Fechar([string]$acao) {
+  $script:Cmp.acao = $acao
+  if ($acao -eq 'parar' -and $script:Cmp.gerando) { $script:Parar = $true; return }   # aborta a geracao em curso
+  $script:Cmp.form.Close()
+}
+
+function Mostrar-Comparacao([string]$orig, $resultados, [string]$pre, [string]$nome, [string]$tag, [string]$tipo, $lista, [int]$w, [int]$h, [string]$tmp, [string]$nn, $gerados) {
+  $script:Cmp = @{ acao = 'saltar'; modelo = $pre; nome = $nome; todas = $false; imgs = @{}; btns = [ordered]@{}; res = $resultados; png = $orig; tipo = $tipo; w = $w; h = $h; tmp = $tmp; nn = $nn; gerados = $gerados; fw = 1; fh = 1; gerando = $false }
+  $C = $script:Cmp
+  $frm = New-Object EasyForm; $C.form = $frm
+  $frm.Titulo = "COMPARAR   $tag   -   o Claude acha que e: $tipo"; $frm.Text = 'EasyScan - comparar'
+  $wa = [Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position).WorkingArea
+  $W = [Math]::Max(900, [Math]::Min(1500, $wa.Width - 60)); $H = [Math]::Max(640, [Math]::Min(980, $wa.Height - 60))
+  $frm.ClientSize = New-Object Drawing.Size $W, $H; $frm.KeyPreview = $true
+
+  $ba = New-Object BeforeAfter; $C.ba = $ba
+  $ba.Location = New-Object Drawing.Point 14, 46; $ba.Size = New-Object Drawing.Size ($W - 28), ($H - 46 - 182)
+  $C.imgs['original'] = [ES]::Load($orig)
+  $fw = 1; $fh = 1
+  foreach ($k in @($resultados.Keys)) {
+    $b = [ES]::Load($resultados[$k].ficheiro); $C.imgs[$k] = $b
+    if ($b.Width * $b.Height -gt $fw * $fh) { $fw = $b.Width; $fh = $b.Height }
+  }
+  $C.fw = $fw; $C.fh = $fh
+  $ba.SetFrame($fw, $fh)
+  $ba.SetLeft($C.imgs['original'], 'ANTES')
+
+  $y0 = $H - 172
+  $lE = New-Object Windows.Forms.Label; $lE.Text = 'Esquerda:'; $lE.AutoSize = $true; $lE.Font = New-Object Drawing.Font 'Segoe UI', 9, ([Drawing.FontStyle]::Bold)
+  $lE.Location = New-Object Drawing.Point 16, ($y0 + 2)
+  $cb = New-Object Windows.Forms.ComboBox; $cb.DropDownStyle = 'DropDownList'; $cb.Font = New-Object Drawing.Font 'Segoe UI', 9.5
+  $cb.Location = New-Object Drawing.Point 16, ($y0 + 22); $cb.Width = 150
+  $C.esq = @('original') + @($lista)
+  [void]$cb.Items.Add('ORIGINAL (antes)'); foreach ($k in @($lista)) { [void]$cb.Items.Add((Rotulo $k)) }
+  $cb.SelectedIndex = 0
+  $cb.Add_SelectedIndexChanged({ param($s, $e) Cmp-Esquerda $s.SelectedIndex })
+
+  $lD = New-Object Windows.Forms.Label; $lD.Text = 'Direita (DEPOIS)  -  clique para gerar/ver cada modo:'; $lD.AutoSize = $true; $lD.Font = $lE.Font
+  $lD.Location = New-Object Drawing.Point 186, ($y0 + 2)
+  $x = 186; $i = 1
+  foreach ($k in @($lista)) {
+    $bt = New-Object EasyButton; $bt.Text = "$i  " + (Rotulo $k); $bt.Tag = $k
+    $bt.Font = New-Object Drawing.Font 'Segoe UI', 9, ([Drawing.FontStyle]::Bold)
+    $bt.Size = New-Object Drawing.Size 150, 40; $bt.Location = New-Object Drawing.Point $x, ($y0 + 18)
+    $bt.Add_Click({ param($s, $e) Cmp-Direita ([string]$s.Tag) })
+    $C.btns[$k] = $bt; $frm.Controls.Add($bt); $x += 154; $i++
+  }
+
+  $lN = New-Object Windows.Forms.Label; $lN.Text = 'Nome do TIFF:'; $lN.AutoSize = $true; $lN.Font = $lE.Font
+  $lN.Location = New-Object Drawing.Point 16, ($y0 + 70)
+  $tN = New-Object Windows.Forms.TextBox; $tN.Text = $nome; $tN.Font = New-Object Drawing.Font 'Segoe UI', 10
+  $tN.Location = New-Object Drawing.Point 16, ($y0 + 90); $tN.Width = 320; $C.tNome = $tN
+  $chk = New-Object Windows.Forms.CheckBox; $chk.Text = 'Aplicar este modo a todas as imagens (sem perguntar)'; $chk.AutoSize = $true
+  $chk.Location = New-Object Drawing.Point 350, ($y0 + 92); $chk.BackColor = [Drawing.Color]::Transparent; $C.chk = $chk
+
+  $bG = New-Object EasyButton; $bG.Text = 'GRAVAR TIFF'; $bG.SetDestaque($true); $bG.Font = New-Object Drawing.Font 'Segoe UI', 10.5, ([Drawing.FontStyle]::Bold)
+  $bG.Size = New-Object Drawing.Size 170, 44; $bG.Location = New-Object Drawing.Point ($W - 16 - 170), ($y0 + 76)
+  $bS = New-Object EasyButton; $bS.Text = 'SALTAR'; $bS.Size = New-Object Drawing.Size 110, 44; $bS.Location = New-Object Drawing.Point ($W - 16 - 170 - 114), ($y0 + 76)
+  $bP = New-Object EasyButton; $bP.Text = 'PARAR'; $bP.Size = New-Object Drawing.Size 100, 44; $bP.Location = New-Object Drawing.Point ($W - 16 - 170 - 114 - 104), ($y0 + 76)
+  $bT = New-Object EasyButton; $bT.Text = 'ESTE EM TODAS'; $bT.SetDestaque($true); $bT.Font = New-Object Drawing.Font 'Segoe UI', 10, ([Drawing.FontStyle]::Bold)
+  $bT.Size = New-Object Drawing.Size 170, 44; $bT.Location = New-Object Drawing.Point ($W - 16 - 170 - 114 - 104 - 184), ($y0 + 76)
+  $bG.Add_Click({ Cmp-Fechar 'gravar' }); $bS.Add_Click({ Cmp-Fechar 'saltar' }); $bP.Add_Click({ Cmp-Fechar 'parar' })
+  $bT.Add_Click({ $script:Cmp.chk.Checked = $true; Cmp-Fechar 'gravar' })
+
+  $info = New-Object Windows.Forms.Label; $info.AutoSize = $true; $info.Font = New-Object Drawing.Font 'Segoe UI', 9, ([Drawing.FontStyle]::Bold)
+  $info.Location = New-Object Drawing.Point 16, ($y0 + 124); $C.info = $info
+  $dica = New-Object Windows.Forms.Label; $dica.AutoSize = $true; $dica.ForeColor = [Drawing.Color]::FromArgb(90, 90, 90)
+  $dica.Text = 'Roda = zoom  |  arrastar = mover  |  duplo clique = 100%  |  1-5 = modo  |  Enter = gravar'
+  $dica.Location = New-Object Drawing.Point 16, ($y0 + 148); $dica.Font = New-Object Drawing.Font 'Segoe UI', 8
+
+  $frm.Controls.AddRange(@($ba, $lE, $cb, $lD, $lN, $tN, $chk, $bG, $bS, $bP, $bT, $info, $dica))
+  $frm.Add_KeyDown({ param($s, $e)
+    if ($script:Cmp.tNome.Focused) { if ($e.KeyCode -eq 'Return') { Cmp-Fechar 'gravar' }; return }
+    $n = [int]$e.KeyCode - [int][Windows.Forms.Keys]::D1
+    if ($n -lt 0 -or $n -gt 8) { $n = [int]$e.KeyCode - [int][Windows.Forms.Keys]::NumPad1 }
+    $ks = @($script:Cmp.btns.Keys)
+    if ($n -ge 0 -and $n -lt $ks.Count) { Cmp-Direita $ks[$n]; $e.Handled = $true }
+    elseif ($e.KeyCode -eq 'Return') { Cmp-Fechar 'gravar' } })
+  Cmp-Direita $pre
+  $frm.StartPosition = 'Manual'; $frm.Location = New-Object Drawing.Point ($wa.X + [int](($wa.Width - $W) / 2)), ($wa.Y + [int](($wa.Height - $H) / 2))
+  [void]$frm.ShowDialog($form)
+
+  $out = @{ acao = $C.acao; modelo = $C.modelo; nome = (Limpar-Nome $C.tNome.Text); todas = $C.chk.Checked }
+  $ba.Clear(); foreach ($im in $C.imgs.Values) { $im.Dispose() }; $frm.Dispose(); $script:Cmp = $null
+  [GC]::Collect()
+  return $out
+}
+
+# ------------------------------------------------------------------ trabalho principal
+$ExtImagem = @('.jpg', '.jpeg', '.png', '.tif', '.tiff', '.bmp')
+function E-Imagem([string]$f) { return $ExtImagem -contains [IO.Path]::GetExtension($f).ToLower() }
+# JPEG/PNG/TIFF solto -> PNG temporario com o mesmo nome que o extrator do Corel usa (bitmap_01_LxA.png)
+function Imagem-Para-Png([string]$src, [string]$dir) {
+  New-Item -ItemType Directory -Force $dir | Out-Null
+  $bytes = [IO.File]::ReadAllBytes($src)
+  $ms = New-Object IO.MemoryStream(, $bytes)
+  $img = [Drawing.Image]::FromStream($ms)
+  try {
+    # rodar conforme a orientacao EXIF (fotos de telemovel)
+    if ($img.PropertyIdList -contains 0x0112) {
+      $o = [BitConverter]::ToUInt16($img.GetPropertyItem(0x0112).Value, 0)
+      $rf = switch ($o) { 2 { 'RotateNoneFlipX' } 3 { 'Rotate180FlipNone' } 4 { 'Rotate180FlipX' } 5 { 'Rotate90FlipX' } 6 { 'Rotate90FlipNone' } 7 { 'Rotate270FlipX' } 8 { 'Rotate270FlipNone' } default { $null } }
+      if ($rf) { $img.RotateFlip([Drawing.RotateFlipType]$rf) }
+    }
+    $bmp = New-Object Drawing.Bitmap $img.Width, $img.Height, ([Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $g = [Drawing.Graphics]::FromImage($bmp); $g.DrawImage($img, 0, 0, $img.Width, $img.Height); $g.Dispose()
+    $out = Join-Path $dir ('bitmap_01_{0}x{1}.png' -f $bmp.Width, $bmp.Height)
+    $bmp.Save($out, [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+    return $out
+  } finally { $img.Dispose(); $ms.Dispose() }
+}
+
+function Tratar-Cdr([string]$cdr, [string]$destino, [string]$motor, [bool]$forcarTexto, [bool]$preview, [bool]$incluirYce, [bool]$colocarCorel) {
+  $nomeCdr = [IO.Path]::GetFileName($cdr)
+  $tmp = Join-Path $env:TEMP ('EasyScan_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+  New-Item -ItemType Directory -Force $tmp | Out-Null
+  $res = @{ ok = 0; mantidos = 0; erros = 0; pasta = '' }
+  $pares = New-Object System.Collections.ArrayList   # (px -> ficheiro TIFF) para o CorelDRAW
+  # pasta de saida: uma pasta com o nome do ficheiro do Corel; imagens soltas vao todas para "Imagens EasyScan <data>"
+  if (E-Imagem $cdr) { $sub = 'Imagens EasyScan ' + (Get-Date -Format 'dd-MM-yyyy') }
+  else { $sub = [IO.Path]::GetFileNameWithoutExtension($cdr) }
+  $sub = ($sub -replace '[\\/:*?"<>|]', '_').Trim().TrimEnd('.'); if (-not $sub) { $sub = 'EasyScan' }
+  $pasta = Join-Path $destino $sub
+  try {
+    Log "--- $nomeCdr"
+    $bmpDir = Join-Path $tmp 'bitmaps'; $nomeBase = ''
+    if (E-Imagem $cdr) {
+      # imagem solta (JPEG, PNG...): um so bitmap, nome por defeito = nome do ficheiro
+      [void](Imagem-Para-Png $cdr $bmpDir)
+      $nomeBase = Limpar-Nome ([IO.Path]::GetFileNameWithoutExtension($cdr)); if (-not $nomeBase) { $nomeBase = 'imagem' }
+    } else {
+    $copia = Join-Path $tmp 'copia.zip'
+    Copy-Item -LiteralPath $cdr -Destination $copia
+    $dat = Join-Path $tmp 'Bitmaps.dat'
+    $z = $null
+    try { $z = [IO.Compression.ZipFile]::OpenRead($copia) } catch { throw 'Este .cdr nao esta no formato recente (ZIP). Abra-o no CorelDRAW e grave de novo.' }
+    try {
+      $en = $z.Entries | Where-Object { $_.FullName -ieq 'content/data/Bitmaps.dat' } | Select-Object -First 1
+      if (-not $en) { $en = $z.Entries | Where-Object { $_.Name -ieq 'Bitmaps.dat' } | Select-Object -First 1 }
+      if (-not $en) { Log 'Este ficheiro nao tem bitmaps.'; return $res }
+      [IO.Compression.ZipFileExtensions]::ExtractToFile($en, $dat, $true)
+    } finally { $z.Dispose() }
+
+    $out = Join-Path $tmp 'extrair.txt'
+    $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$Extrator`"", "`"$dat`"", "`"$bmpDir`"", '-flip')
+    $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $a -WindowStyle Hidden -PassThru -RedirectStandardOutput $out
+    while (-not $p.HasExited) { Esperar 200 }
+    }
+    $pngs = @(Get-ChildItem -LiteralPath $bmpDir -Filter 'bitmap_*.png' -ErrorAction SilentlyContinue | Sort-Object Name)
+    $cmyk = @(Get-ChildItem -LiteralPath $bmpDir -Filter 'bitmap_*_CMYK.tif' -ErrorAction SilentlyContinue)
+    if (-not $nomeBase) { Log ("Encontrei {0} bitmaps RGB" -f $pngs.Count + $(if ($cmyk.Count) { " e $($cmyk.Count) CMYK (ficam como estao no Corel)" } else { '' })) }
+    $res.mantidos += $cmyk.Count
+
+    $i = 0
+    foreach ($f in $pngs) {
+      $i++; Progresso ([int](100 * ($i - 1) / [Math]::Max(1, $pngs.Count)))
+      if ($f.Name -notmatch '^bitmap_(\d+)_(\d+)x(\d+)\.png$') { continue }
+      $nn = $Matches[1]; $w = [int]$Matches[2]; $h = [int]$Matches[3]; $lado = [Math]::Max($w, $h)
+      $tag = "bitmap $nn (${w}x${h})"
+      if ($nomeBase) { $tag = "$nomeCdr (${w}x${h})" }
+      if ($lado -lt 32) { Log "$tag e demasiado pequeno - ignorado."; $res.mantidos++; continue }
+      try {
+        $info = $null
+        try { $info = Analisar-Imagem $f.FullName } catch { Log "  (Claude nao respondeu: $($_.Exception.Message))" }
+        $nome = "imagem_$nn"; if ($nomeBase) { $nome = $nomeBase + '_melhorada' }; $tipo = 'foto'
+        if ($info) { if ($info.nome) { $nome = $info.nome }; $tipo = $info.tipo }
+        if ($forcarTexto) { $tipo = 'texto' }
+        $gerados = New-Object System.Collections.ArrayList
+        try {
+          if ($preview -and -not $script:ModeloFixo) {
+            $lista = @('upscayl-standard-4x', 'ultrasharp-4x', 'digital-art-4x', 'high-fidelity-4x')
+            if (($incluirYce -or $motor -eq 'youcam') -and $script:MostrarZenit) { $lista += 'youcam' }
+            # gerar so a 1a (a recomendada); as outras geram-se so quando o utilizador carrega no botao
+            $pre = $motor; if ($pre -eq 'auto' -or $pre -notin $lista) { $pre = Modelo-Auto $tipo }
+            if ($pre -notin $lista) { $pre = $lista[0] }
+            Log "$tag -> '$nome' ($tipo), a gerar $(Rotulo $pre) para comparar..."
+            $resultados = [ordered]@{}
+            foreach ($cand in (@($pre) + $lista)) {
+              if ($resultados.Contains($cand)) { continue }
+              try { $r = @(Correr-Motor $cand $f.FullName $tipo $w $h $tmp $nn)[-1]; $resultados[$cand] = $r; [void]$gerados.Add($r.ficheiro); break }
+              catch { if ($script:Parar) { throw }; Log "  $(Rotulo $cand) nao deu: $($_.Exception.Message)" }
+            }
+            if ($resultados.Count -eq 0) { throw 'Nenhum modo conseguiu melhorar esta imagem.' }
+            $pre = @($resultados.Keys)[0]
+            $sel = Mostrar-Comparacao $f.FullName $resultados $pre $nome $tag $tipo $lista $w $h $tmp $nn $gerados
+            if ($sel.acao -eq 'parar') { $script:Parar = $true; throw 'Parado pelo utilizador.' }
+            if ($sel.acao -ne 'gravar') { Log '  saltada (fica o original no Corel).'; $res.mantidos++; continue }
+            if ($sel.nome) { $nome = $sel.nome }
+            if ($sel.todas) { $script:ModeloFixo = $sel.modelo; Log "  a partir daqui usa sempre $(Rotulo $sel.modelo)." }
+            $escolhido = $resultados[$sel.modelo]
+          } else {
+            $k = $motor; if ($script:ModeloFixo) { $k = $script:ModeloFixo }
+            if ($k -eq 'auto') { $k = Modelo-Auto $tipo }
+            Log "$tag -> '$nome' ($tipo), $(Rotulo $k)..."
+            $escolhido = @(Correr-Motor $k $f.FullName $tipo $w $h $tmp $nn)[-1]; [void]$gerados.Add($escolhido.ficheiro)
+          }
+          if (-not (Test-Path -LiteralPath $pasta)) { New-Item -ItemType Directory -Force $pasta | Out-Null; Log "  pasta: $pasta" }
+          $res.pasta = $pasta
+          $fmt = $script:Formato; if ($fmt -notin @('tif', 'png', 'jpg')) { $fmt = 'tif' }
+          $tif = Caminho-Livre $pasta $nome ('.' + $fmt)
+          $tam = [YcTiff]::Go($escolhido.ficheiro, $f.FullName, $tif, $fmt)
+          [void]$pares.Add("${w}x${h};*;" + [IO.Path]::GetFileName($tif))
+          Log ("  OK  {0}  ({1}, {2})" -f [IO.Path]::GetFileName($tif), $tam, $escolhido.como)
+          $res.ok++
+        } finally {
+          foreach ($gf in $gerados) { Remove-Item -LiteralPath $gf -Force -ErrorAction SilentlyContinue }
+        }
+      } catch {
+        if ($script:Parar) { throw }
+        Log "  ERRO em $tag : $($_.Exception.Message)"; $res.erros++
+      }
+    }
+    Progresso 100
+    # colocar os TIFF numa pagina 2 do CorelDRAW (como o plugin antigo)
+    if ($colocarCorel -and -not $nomeBase -and $pares.Count -gt 0) {
+      if ($script:Formato -ne 'tif') {
+        Log '  (Colocar no Corel: so funciona com TIFF - ignorado.)'
+      } elseif (-not (Test-Path -LiteralPath $CorelVbs)) {
+        Log '  (Colocar no Corel: falta o corel_pagina2_tiff.vbs.)'
+      } else {
+        try {
+          $mapa = Join-Path $res.pasta 'mapa.txt'
+          Set-Content -LiteralPath $mapa -Value ($pares -join [Environment]::NewLine) -Encoding UTF8
+          Log '  A colocar os TIFF na pagina 2 do CorelDRAW (tem de estar aberto)...'
+          $saidaC = Join-Path $tmp 'corel.txt'
+          $pc = Start-Process -FilePath 'cscript.exe' -ArgumentList @('//nologo', "`"$CorelVbs`"", "`"$cdr`"", "`"$($res.pasta)`"", "`"$mapa`"") -WindowStyle Hidden -PassThru -RedirectStandardOutput $saidaC
+          while (-not $pc.HasExited) { Esperar 300 }
+          if (Test-Path $saidaC) { foreach ($ln in (Get-Content -LiteralPath $saidaC)) { if ($ln.Trim()) { Log "    $ln" } } }
+          Log '  Pagina 2 criada. Veja no CorelDRAW e guarde (Ctrl+S) se estiver bem.'
+        } catch { Log "  (Colocar no Corel falhou: $($_.Exception.Message))" }
+      }
+    }
+    return $res
+  } finally {
+    Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue   # apaga PNG e ficheiros temporarios
+  }
+}
+
+function Iniciar {
+  if ($script:Ocupado) { return }
+  if ($script:Fila.Count -eq 0) { [void][Windows.Forms.MessageBox]::Show('Arraste primeiro um ficheiro .cdr ou uma imagem para a janela.', 'EasyScan'); return }
+  $destino = $txtDestino.Text.Trim().Trim('"')
+  if (-not $destino) { [void][Windows.Forms.MessageBox]::Show('Escreva a pasta onde gravar os TIFF.', 'EasyScan'); $txtDestino.Focus(); return }
+  try { New-Item -ItemType Directory -Force $destino | Out-Null } catch { [void][Windows.Forms.MessageBox]::Show("Nao consigo criar a pasta:`n$destino", 'EasyScan'); return }
+  if ((Es-ProtegidoAtivo) -and $script:UsoInicio -and -not (Es-Desbloqueado)) {
+    $segAgora = $script:UsoBase + [int]([DateTime]::UtcNow - $script:UsoInicio).TotalSeconds
+    if ($segAgora -ge $EsTrialSeg -and -not (Pedir-Desbloqueio)) { Log 'Avaliacao terminada. Acesso nao autorizado.'; return }
+  }
+  $script:Cfg.destino = $destino; $script:Cfg.motor = $script:Motor; $script:Cfg.formato = $script:Formato
+  $script:Cfg.preview = [string]$chkPreview.Checked; $script:Cfg.youcamCmp = [string]$chkYce.Checked; Gravar-Config
+  if (-not ($script:Cfg.anthropicKey -or $env:ANTHROPIC_API_KEY)) { Log 'Aviso: sem chave do Claude nas DEFINICOES - os TIFF ficam com nomes imagem_NN e sem detecao de texto.' }
+  $script:Ocupado = $true; $script:Parar = $false; $script:ModeloFixo = $null
+  if ($script:Cfg.tgAviso -eq 'True' -and $script:Cfg.tgToken) {
+    try { [void](Telegram-Enviar ("EasyScan em uso`nPC: $env:COMPUTERNAME`nFicheiros: $($script:Fila.Count)`n$(Get-Date -Format 'dd-MM-yyyy HH:mm')")) } catch { Log "  (aviso nao enviado)" }
+  }
+  $btnIniciar.Text = 'PARAR'; $drop.Enabled = $false; Bloquear-Opcoes $true
+  $tot = @{ ok = 0; mantidos = 0; erros = 0 }; $pastas = New-Object System.Collections.ArrayList
+  try {
+    foreach ($cdr in @($script:Fila)) {
+      $r = @(Tratar-Cdr $cdr $destino $script:Motor $chkTexto.Checked $chkPreview.Checked $chkYce.Checked $chkCorel.Checked)[-1]
+      foreach ($k in @('ok', 'mantidos', 'erros')) { $tot[$k] += $r[$k] }
+      if ($r.pasta -and -not $pastas.Contains($r.pasta)) { [void]$pastas.Add($r.pasta) }
+    }
+    Log ("CONCLUIDO: {0} TIFF gravados, {1} mantidos, {2} com erro." -f $tot.ok, $tot.mantidos, $tot.erros)
+    foreach ($pa in $pastas) { Start-Process explorer.exe "`"$pa`"" }
+    $script:Fila.Clear(); $drop.Textos('Arrasta para aqui o CorelDRAW ou imagens', '(.cdr  .jpg  .png  .tif)  ou clica para escolher')
+  } catch {
+    Log "PARADO: $($_.Exception.Message)"
+  } finally {
+    Fechar-Chrome
+    $script:Ocupado = $false; $script:Parar = $false; $script:ModeloFixo = $null
+    $btnIniciar.Text = 'MELHORAR'; $drop.Enabled = $true; Bloquear-Opcoes $false
+  }
+}
+
+function Juntar-Ficheiros([string[]]$lista) {
+  foreach ($f in $lista) {
+    if ($f -and ($f.ToLower().EndsWith('.cdr') -or (E-Imagem $f)) -and (Test-Path -LiteralPath $f) -and -not $script:Fila.Contains($f)) { [void]$script:Fila.Add($f) }
+  }
+  if ($script:Fila.Count -eq 1) { $drop.Textos([IO.Path]::GetFileName($script:Fila[0]), 'pronto - carregue em MELHORAR') }
+  elseif ($script:Fila.Count -gt 1) { $drop.Textos("$($script:Fila.Count) ficheiros", 'prontos - carregue em MELHORAR') }
+}
+
+function Definicoes {
+  $f = New-Object EasyForm; $f.Titulo = 'DEFINICOES'; $f.ClientSize = New-Object Drawing.Size 400, 610; $f.StartPosition = 'CenterParent'
+  $mk = { param($t, $v, $pw)
+    $l = New-Object Windows.Forms.Label; $l.Text = $t; $l.AutoSize = $true; $l.Location = New-Object Drawing.Point 22, $script:yy; $f.Controls.Add($l)
+    $tb = New-Object Windows.Forms.TextBox; $tb.Text = $v; $tb.Location = New-Object Drawing.Point 22, ($script:yy + 18); $tb.Width = 356; $tb.UseSystemPasswordChar = $pw; $f.Controls.Add($tb)
+    $script:yy += 50; return $tb }
+  $script:yy = 46
+  $tKey = & $mk 'Chave da API do Claude (nomes das imagens, sk-ant-...):' $script:Cfg.anthropicKey $true
+  $tMod = & $mk 'Modelo do Claude:' $script:Cfg.modelo $false
+  $tChr = & $mk 'Caminho do chrome.exe (vazio = automatico):' $script:Cfg.chrome $false
+
+  $sep = New-Object Windows.Forms.Label; $sep.Text = 'Avisos (opcional)'; $sep.AutoSize = $true
+  $sep.Font = New-Object Drawing.Font 'Segoe UI', 9, ([Drawing.FontStyle]::Bold); $sep.ForeColor = [Drawing.Color]::FromArgb(120, 90, 0)
+  $sep.Location = New-Object Drawing.Point 22, ($script:yy + 2); $f.Controls.Add($sep); $script:yy += 26
+  $tTok = & $mk 'Codigo de ligacao:' $script:Cfg.tgToken $true
+  $tCht = New-Object Windows.Forms.TextBox; $tCht.Text = $script:Cfg.tgChat; $tCht.Location = New-Object Drawing.Point 22, ($script:yy + 18); $tCht.Width = 230
+  $lCht = New-Object Windows.Forms.Label; $lCht.Text = 'Destino dos avisos:'; $lCht.AutoSize = $true; $lCht.Location = New-Object Drawing.Point 22, $script:yy
+  $bCht = New-Object EasyButton; $bCht.Text = 'DESCOBRIR'; $bCht.Size = New-Object Drawing.Size 120, 26; $bCht.Location = New-Object Drawing.Point 258, ($script:yy + 17)
+  $f.Controls.AddRange(@($lCht, $tCht, $bCht)); $script:yy += 50
+
+  $chkAv = New-Object Windows.Forms.CheckBox; $chkAv.Text = 'Avisar sempre que o programa for usado'; $chkAv.AutoSize = $true
+  $chkAv.Location = New-Object Drawing.Point 22, $script:yy; $chkAv.Checked = ($script:Cfg.tgAviso -eq 'True'); $f.Controls.Add($chkAv); $script:yy += 24
+  $chkGt = New-Object Windows.Forms.CheckBox; $chkGt.Text = 'Pedir autorizacao (com horas) para abrir e usar'; $chkGt.AutoSize = $true
+  $chkGt.Location = New-Object Drawing.Point 22, $script:yy; $chkGt.Checked = ($script:Cfg.tgGate -eq 'True'); $f.Controls.Add($chkGt); $script:yy += 28
+  $tMsg = & $mk 'Mensagem do pedido de autorizacao:' $script:Cfg.tgMensagem $false
+
+  $bTest = New-Object EasyButton; $bTest.Text = 'TESTAR AVISO'; $bTest.Size = New-Object Drawing.Size 356, 34; $bTest.Location = New-Object Drawing.Point 22, $script:yy; $f.Controls.Add($bTest)
+
+  $grava = {
+    $script:Cfg.anthropicKey = $tKey.Text.Trim()
+    $script:Cfg.modelo = $(if ($tMod.Text.Trim()) { $tMod.Text.Trim() } else { 'claude-haiku-5-5' })
+    $script:Cfg.chrome = $tChr.Text.Trim().Trim('"')
+    $script:Cfg.tgToken = $tTok.Text.Trim()
+    $script:Cfg.tgChat = $tCht.Text.Trim()
+    $script:Cfg.tgAviso = "$($chkAv.Checked)"
+    $script:Cfg.tgGate = "$($chkGt.Checked)"
+    $script:Cfg.tgMensagem = $(if ($tMsg.Text.Trim()) { $tMsg.Text.Trim() } else { 'Autoriza abrir o EasyScan?' })
+    Gravar-Config
+  }
+  $bCht.Add_Click({
+    try { & $grava; $id = Telegram-DescobrirChat
+      if ($id) { $tCht.Text = $id; [void][Windows.Forms.MessageBox]::Show("Destino encontrado: $id", 'EasyScan') }
+      else { [void][Windows.Forms.MessageBox]::Show('Nao encontrei mensagens. Abra a app de avisos, envie /start ao destino e depois carregue aqui.', 'EasyScan') } }
+    catch { [void][Windows.Forms.MessageBox]::Show($_.Exception.Message, 'EasyScan') }
+  })
+  $bTest.Add_Click({
+    try { & $grava
+      if (Telegram-Enviar ("Teste do EasyScan - esta a funcionar! " + (Get-Date -Format 'HH:mm'))) { [void][Windows.Forms.MessageBox]::Show('Mensagem enviada. Confirme no telemovel.', 'EasyScan') } }
+    catch { [void][Windows.Forms.MessageBox]::Show("Nao deu: $($_.Exception.Message)", 'EasyScan', 'OK', 'Warning') }
+  })
+
+  $ok = New-Object EasyButton; $ok.Text = 'GRAVAR'; $ok.SetDestaque($true); $ok.Size = New-Object Drawing.Size 174, 40; $ok.Location = New-Object Drawing.Point 22, 556
+  $cx = New-Object EasyButton; $cx.Text = 'CANCELAR'; $cx.Size = New-Object Drawing.Size 174, 40; $cx.Location = New-Object Drawing.Point 204, 556
+  $ok.Add_Click({ & $grava; $f.Close() })
+  $cx.Add_Click({ $f.Close() })
+  $f.Controls.AddRange(@($ok, $cx))
+  [void]$f.ShowDialog($form)
+}
+
+# ------------------------------------------------------------------ janela
+if (-not (Verificar-Licenca)) { exit }
+
+# contador de utilizacao (periodo de avaliacao de 3 horas)
+$script:UsoInicio = $null; $script:UsoBase = 0
+if ((Es-ProtegidoAtivo) -and -not (Es-Desbloqueado)) {
+  $script:UsoBase = Es-UsoSeg
+  $script:UsoInicio = [DateTime]::UtcNow
+  $script:UsoTimer = New-Object Windows.Forms.Timer
+  $script:UsoTimer.Interval = 60000
+  $script:UsoTimer.Add_Tick({
+    if (Es-Desbloqueado) { $script:UsoTimer.Stop(); return }
+    $seg = $script:UsoBase + [int]([DateTime]::UtcNow - $script:UsoInicio).TotalSeconds
+    Es-UsoGravar $seg
+    if ($seg -ge $EsTrialSeg -and -not $script:Ocupado) {
+      $script:UsoTimer.Stop()
+      if (Pedir-Desbloqueio) { $script:UsoTimer.Start() } else { $form.Close() }
+    }
+  })
+  $script:UsoTimer.Start()
+}
+
+$form = New-Object EasyForm
+$form.Titulo = 'EASY SCAN'; $form.Text = 'EasyScan'; $form.ClientSize = New-Object Drawing.Size 380, 826
+$M = 22; $L = 336
+
+$drop = New-Object EasyDrop; $drop.Location = New-Object Drawing.Point $M, 52; $drop.Size = New-Object Drawing.Size $L, 92
+
+$lbl = New-Object Windows.Forms.Label; $lbl.Text = 'Criar a pasta das imagens em:'; $lbl.AutoSize = $true; $lbl.Font = New-Object Drawing.Font 'Segoe UI', 9, ([Drawing.FontStyle]::Bold)
+$lbl.Location = New-Object Drawing.Point $M, 156
+$txtDestino = New-Object Windows.Forms.TextBox; $txtDestino.Location = New-Object Drawing.Point $M, 178; $txtDestino.Width = 268
+$txtDestino.Font = New-Object Drawing.Font 'Segoe UI', 10; $txtDestino.Text = $script:Cfg.destino
+$btnPasta = New-Object EasyButton; $btnPasta.Text = '...'; $btnPasta.Size = New-Object Drawing.Size 64, 32; $btnPasta.Location = New-Object Drawing.Point ($M + 274), 174
+
+$lblM = New-Object Windows.Forms.Label; $lblM.Text = 'Motor de melhoria:'; $lblM.AutoSize = $true; $lblM.Font = $lbl.Font; $lblM.Location = New-Object Drawing.Point $M, 218
+$tip = New-Object Windows.Forms.ToolTip
+$script:MotorBtns = [ordered]@{}
+$script:MostrarZenit = (-not $EsProtegido) -or (Es-Licenciado)   # o modo online so aparece depois de ativar
+$motores = @(
+  @('auto', 'Sem web - escolhe o modo conforme a imagem'),
+  @('upscayl-standard-4x', 'Sem web - equilibrado, bom para fotografias'),
+  @('ultrasharp-4x', 'Sem web - o mais nitido, bom para texto e contornos'),
+  @('digital-art-4x', 'Sem web - ilustracoes, logotipos e desenhos'),
+  @('high-fidelity-4x', 'Sem web - mais fiel ao original'),
+  @('youcam', 'Precisa de web - qualidade alta (pode ser mais lento), maximo 4096 px'))
+$i = 0
+foreach ($mt in $motores) {
+  if ($mt[0] -eq 'youcam' -and -not $script:MostrarZenit) { continue }
+  $b = New-Object EasyButton; $b.Text = (Rotulo $mt[0]); $b.Tag = $mt[0]
+  $b.Font = New-Object Drawing.Font 'Segoe UI', 8.5, ([Drawing.FontStyle]::Bold)
+  $b.Size = New-Object Drawing.Size 114, 38
+  $b.Location = New-Object Drawing.Point ([int]($M + ($i % 3) * 112)), ([int](240 + [Math]::Floor($i / 3) * 40))
+  $tip.SetToolTip($b, $mt[1])
+  $b.Add_Click({ param($s, $e) if (-not $script:Ocupado) { Escolher-Motor ([string]$s.Tag) } })
+  $script:MotorBtns[$mt[0]] = $b; $form.Controls.Add($b); $i++
+}
+
+$lblF = New-Object Windows.Forms.Label; $lblF.Text = 'Gravar em:'; $lblF.AutoSize = $true; $lblF.Font = $lbl.Font
+$lblF.Location = New-Object Drawing.Point $M, 334; $form.Controls.Add($lblF)
+$script:FmtBtns = [ordered]@{}
+$fx = 0
+foreach ($ft in @(@('tif', 'TIFF', 'TIFF com transparencia (sem fundo), LZW, 300 dpi - para o Corel'),
+                  @('png', 'PNG', 'PNG com transparencia (sem fundo), 300 dpi'),
+                  @('jpg', 'JPEG', 'JPEG qualidade 95, fundo branco (o JPEG nao tem transparencia), 300 dpi'))) {
+  $b = New-Object EasyButton; $b.Text = $ft[1]; $b.Tag = $ft[0]
+  $b.Font = New-Object Drawing.Font 'Segoe UI', 8.5, ([Drawing.FontStyle]::Bold)
+  $b.Size = New-Object Drawing.Size 86, 36; $b.Location = New-Object Drawing.Point ([int]($M + 84 + $fx * 84)), 324
+  $tip.SetToolTip($b, $ft[2])
+  $b.Add_Click({ param($s, $e) if (-not $script:Ocupado) { Escolher-Formato ([string]$s.Tag) } })
+  $script:FmtBtns[$ft[0]] = $b; $form.Controls.Add($b); $fx++
+}
+$chkPreview = New-Object Windows.Forms.CheckBox; $chkPreview.Text = 'Comparar ANTES / DEPOIS e escolher o melhor motor'; $chkPreview.AutoSize = $true
+$chkPreview.Location = New-Object Drawing.Point ($M + 2), 370; $chkPreview.BackColor = [Drawing.Color]::Transparent
+$chkPreview.Font = New-Object Drawing.Font 'Segoe UI', 9, ([Drawing.FontStyle]::Bold); $chkPreview.Checked = ($script:Cfg.preview -eq 'True')
+$tip.SetToolTip($chkPreview, 'Gera a imagem com todos os motores e abre uma janela com a barra ANTES / DEPOIS para escolher')
+$chkYce = New-Object Windows.Forms.CheckBox; $chkYce.Text = 'Incluir tambem o YouCam na comparacao'; $chkYce.AutoSize = $true
+$chkYce.Location = New-Object Drawing.Point ($M + 2), 392; $chkYce.BackColor = [Drawing.Color]::Transparent; $chkYce.Checked = ($script:Cfg.youcamCmp -eq 'True')
+if (-not $script:MostrarZenit) { $chkYce.Checked = $false; $chkYce.Visible = $false }
+$chkTexto = New-Object Windows.Forms.CheckBox; $chkTexto.Text = 'Tratar todas as imagens como texto'; $chkTexto.AutoSize = $true
+$chkTexto.Location = New-Object Drawing.Point ($M + 2), 414; $chkTexto.BackColor = [Drawing.Color]::Transparent
+$chkCorel = New-Object Windows.Forms.CheckBox; $chkCorel.Text = 'Colocar os TIFF no CorelDRAW (pagina 2)'; $chkCorel.AutoSize = $true
+$chkCorel.Location = New-Object Drawing.Point ($M + 2), 436; $chkCorel.BackColor = [Drawing.Color]::Transparent
+$tip.SetToolTip($chkCorel, 'No fim, cria uma pagina 2 no .cdr aberto com os TIFF no lugar dos bitmaps (a pagina 1 fica igual). So com TIFF.')
+
+$btnIniciar = New-Object EasyButton; $btnIniciar.Text = 'MELHORAR'; $btnIniciar.SetDestaque($true)
+$btnIniciar.Font = New-Object Drawing.Font 'Segoe UI', 11, ([Drawing.FontStyle]::Bold)
+$btnIniciar.Size = New-Object Drawing.Size ($L + 4), 46; $btnIniciar.Location = New-Object Drawing.Point $M, 466
+
+$script:barra = New-Object EasyProgress; $script:barra.Location = New-Object Drawing.Point $M, 522; $script:barra.Width = $L
+
+$script:txtLog = New-Object Windows.Forms.TextBox; $txtLog = $script:txtLog
+$txtLog.Multiline = $true; $txtLog.ReadOnly = $true; $txtLog.ScrollBars = 'Vertical'; $txtLog.WordWrap = $true
+$txtLog.Font = New-Object Drawing.Font 'Consolas', 8.5; $txtLog.BackColor = [Drawing.Color]::FromArgb(248, 248, 248)
+$txtLog.Location = New-Object Drawing.Point $M, 544; $txtLog.Size = New-Object Drawing.Size $L, 150
+
+$btnDef = New-Object EasyButton; $btnDef.Text = 'DEFINICOES'; $btnDef.Size = New-Object Drawing.Size 166, 36; $btnDef.Location = New-Object Drawing.Point $M, 704
+$btnAbrir = New-Object EasyButton; $btnAbrir.Text = 'ABRIR PASTA'; $btnAbrir.Size = New-Object Drawing.Size 166, 36; $btnAbrir.Location = New-Object Drawing.Point ($M + 170), 704
+
+$logo = New-Object EasyLogo; $logo.Size = New-Object Drawing.Size 58, 56; $logo.Location = New-Object Drawing.Point $M, 764
+$cpy = New-Object Windows.Forms.Label; $cpy.Text = [char]0x00A9 + ' Copyright by Graphic Producer 2026'; $cpy.AutoSize = $true
+$cpy.ForeColor = [Drawing.Color]::FromArgb(120, 120, 120); $cpy.Font = New-Object Drawing.Font 'Segoe UI', 8; $cpy.BackColor = [Drawing.Color]::Transparent
+$cpy.Location = New-Object Drawing.Point ($M + 64), 800
+$ver = New-Object Windows.Forms.Label; $ver.Text = 'v' + $EsVersao; $ver.AutoSize = $true; $ver.ForeColor = [Drawing.Color]::Gray
+$ver.Font = New-Object Drawing.Font 'Segoe UI', 7.5; $ver.Location = New-Object Drawing.Point ($form.ClientSize.Width - 34), 804; $ver.BackColor = [Drawing.Color]::Transparent
+
+$form.Controls.AddRange(@($cpy, $drop, $lbl, $txtDestino, $btnPasta, $lblM, $chkPreview, $chkYce, $chkTexto, $chkCorel, $btnIniciar, $script:barra, $txtLog, $btnDef, $btnAbrir, $logo, $ver))
+
+function Escolher-Motor([string]$m) {
+  if (-not $script:MotorBtns.Contains($m)) { $m = 'auto' }
+  $script:Motor = $m
+  foreach ($k in @($script:MotorBtns.Keys)) { $script:MotorBtns[$k].SetDestaque($k -eq $m) }
+}
+function Escolher-Formato([string]$f) {
+  if (-not $script:FmtBtns.Contains($f)) { $f = 'tif' }
+  $script:Formato = $f
+  foreach ($k in @($script:FmtBtns.Keys)) { $script:FmtBtns[$k].SetDestaque($k -eq $f) }
+}
+function Bloquear-Opcoes([bool]$sim) {
+  foreach ($b in $script:MotorBtns.Values) { $b.Enabled = -not $sim }
+  foreach ($b in $script:FmtBtns.Values) { $b.Enabled = -not $sim }
+  $chkPreview.Enabled = -not $sim; $chkYce.Enabled = -not $sim; $chkTexto.Enabled = -not $sim; $chkCorel.Enabled = -not $sim
+}
+Escolher-Motor $script:Cfg.motor
+Escolher-Formato $script:Cfg.formato
+
+$drop.Add_DragEnter({ param($s, $e)
+  if (-not $script:Ocupado -and $e.Data.GetDataPresent([Windows.Forms.DataFormats]::FileDrop)) { $e.Effect = 'Copy'; $drop.SetQuente($true) } else { $e.Effect = 'None' } })
+$drop.Add_DragLeave({ $drop.SetQuente($false) })
+$drop.Add_DragDrop({ param($s, $e)
+  $drop.SetQuente($false)
+  $l = [string[]]$e.Data.GetData([Windows.Forms.DataFormats]::FileDrop)
+  $antes = $script:Fila.Count; Juntar-Ficheiros $l
+  if ($script:Fila.Count -eq $antes) { Log 'So aceito ficheiros .cdr, .jpg, .png, .tif ou .bmp.' } })
+$drop.Add_Click({
+  if ($script:Ocupado) { return }
+  $d = New-Object Windows.Forms.OpenFileDialog; $d.Filter = 'CorelDRAW e imagens|*.cdr;*.jpg;*.jpeg;*.png;*.tif;*.tiff;*.bmp|CorelDRAW (*.cdr)|*.cdr|Imagens|*.jpg;*.jpeg;*.png;*.tif;*.tiff;*.bmp'; $d.Multiselect = $true
+  if ($d.ShowDialog($form) -eq 'OK') { Juntar-Ficheiros $d.FileNames } })
+$btnPasta.Add_Click({
+  $d = New-Object Windows.Forms.FolderBrowserDialog; $d.Description = 'Pasta onde gravar os TIFF'
+  if ($txtDestino.Text -and (Test-Path -LiteralPath $txtDestino.Text)) { $d.SelectedPath = $txtDestino.Text }
+  if ($d.ShowDialog($form) -eq 'OK') { $txtDestino.Text = $d.SelectedPath } })
+$btnIniciar.Add_Click({ if ($script:Ocupado) { $script:Parar = $true; Log 'A parar...' } else { Iniciar } })
+$btnDef.Add_Click({ if (-not $script:Ocupado) { Definicoes } })
+$btnAbrir.Add_Click({ $p = $txtDestino.Text.Trim().Trim('"'); if ($p -and (Test-Path -LiteralPath $p)) { Start-Process explorer.exe "`"$p`"" } })
+$form.Add_FormClosing({ param($s, $e)
+  if ($script:Ocupado) { $script:Parar = $true }
+  if ((Es-ProtegidoAtivo) -and $script:UsoInicio -and -not (Es-Desbloqueado)) { Es-UsoGravar ($script:UsoBase + [int]([DateTime]::UtcNow - $script:UsoInicio).TotalSeconds) } })
+
+# icone do EasyScan (igual ao do EasyPrint, mas "Scan") e atalho no Ambiente de trabalho
+$IcoFile = Join-Path $Aqui 'EasyScan.ico'
+try {
+  $marca = Join-Path $Aqui 'EasyScan.icover'
+  if (-not (Test-Path -LiteralPath $IcoFile) -or -not (Test-Path -LiteralPath $marca) -or (Get-Content -LiteralPath $marca -ErrorAction SilentlyContinue) -ne 'v4') {
+    try { if (Test-Path -LiteralPath $IcoFile) { (Get-Item -LiteralPath $IcoFile -Force).Attributes = 'Normal'; Remove-Item -LiteralPath $IcoFile -Force } } catch { }
+    [EasyLogo]::GravarIcone($IcoFile, 'Scan'); Set-Content -LiteralPath $marca -Value 'v4'
+    (Get-Item -LiteralPath $marca -Force).Attributes = 'Hidden, Archive'
+  }
+  $form.Icon = New-Object Drawing.Icon $IcoFile
+  # forcar o Windows a largar a cache de icones antiga (o .exe tem o icone novo, mas o Explorer agarra o velho)
+  try {
+    Add-Type -Name Sh2 -Namespace EasyScanNative3 -MemberDefinition '[DllImport("shell32.dll")] public static extern void SHChangeNotify(int e, uint f, IntPtr a, IntPtr b);' -ErrorAction SilentlyContinue
+    $marcaIco = Join-Path $env:APPDATA 'EasyScan\iconcache.v4'
+    if (-not (Test-Path -LiteralPath $marcaIco)) {
+      Start-Process -FilePath (Join-Path $env:WINDIR 'System32\ie4uinit.exe') -ArgumentList '-show' -WindowStyle Hidden -ErrorAction SilentlyContinue
+      New-Item -ItemType Directory -Force (Join-Path $env:APPDATA 'EasyScan') | Out-Null
+      Set-Content -LiteralPath $marcaIco -Value 'done'
+    }
+    [EasyScanNative3.Sh2]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
+  } catch { }
+  # icone permanente na propria pasta do EasyScan (ve-se no Explorador e no Ambiente de trabalho)
+  $ini = Join-Path $Aqui 'desktop.ini'
+  if (-not (Test-Path -LiteralPath $ini)) {
+    Set-Content -LiteralPath $ini -Encoding Unicode -Value "[.ShellClassInfo]`r`nIconResource=EasyScan.ico,0`r`nInfoTip=EasyScan - melhorar imagens do CorelDRAW`r`n"
+    (Get-Item -LiteralPath $ini -Force).Attributes = 'Hidden, System, Archive'
+    $di = Get-Item -LiteralPath $Aqui -Force; $di.Attributes = $di.Attributes -bor [IO.FileAttributes]::ReadOnly
+    (Get-Item -LiteralPath $IcoFile -Force).Attributes = 'Hidden, Archive'
+    try { Add-Type -Name Sh -Namespace EasyScanNative2 -MemberDefinition '[DllImport("shell32.dll")] public static extern void SHChangeNotify(int e, uint f, IntPtr a, IntPtr b);'
+          [EasyScanNative2.Sh]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero) } catch { }
+  }
+  $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'EasyScan.lnk'
+  $exe = Join-Path $Aqui 'EasyScan.exe'
+  $alvo = if (Test-Path -LiteralPath $exe) { $exe } else { Join-Path $env:WINDIR 'System32\wscript.exe' }
+  $args = if (Test-Path -LiteralPath $exe) { '' } else { '"' + (Join-Path $Aqui 'EasyScan.vbs') + '"' }
+  $sh = New-Object -ComObject WScript.Shell
+  $atalho = $sh.CreateShortcut($lnk)
+  if (-not (Test-Path -LiteralPath $lnk) -or $atalho.TargetPath -ne $alvo) {
+    $atalho.TargetPath = $alvo
+    $atalho.Arguments = $args
+    $atalho.WorkingDirectory = $Aqui
+    $atalho.IconLocation = "$IcoFile,0"
+    $atalho.Description = 'EasyScan - melhorar imagens do CorelDRAW'
+    $atalho.Save()
+  }
+} catch { Log "Aviso (icone/atalho): $($_.Exception.Message)" }
+
+if ($Ficheiros) { Juntar-Ficheiros $Ficheiros }
+Log 'Arraste um .cdr ou imagens (JPG, PNG, TIF), confirme a pasta e carregue em MELHORAR.'
+try { [void]$form.ShowDialog() }
+catch {
+  $m = $_.Exception.ToString(); try { Add-Content -LiteralPath $LogFile -Value $m } catch { }
+  [void][Windows.Forms.MessageBox]::Show($m, 'EasyScan - erro')
+}
