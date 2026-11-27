@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '2.1'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '2.2'   # numero da versao (para a atualizacao automatica)
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288 } catch { }
@@ -553,7 +553,8 @@ $script:ModeloFixo = $null
 
 # ============================ LICENCA (prende o programa a cada computador) ============================
 $EsProtegido = $false   # codigo por maquina desligado: a proteccao e so por autorizacao (nome)
-$EsTrialSeg = 3 * 3600   # 3 horas de avaliacao
+$EsTrialSeg = 3 * 3600   # (legado) tempo de avaliacao
+$EsTrialUsos = 10        # avaliacao: 10 utilizacoes (cliques em MELHORAR) antes de pedir ativacao
 $EsSecret = 'NorpjuRf6h6Rv+udp6su+6WB2b67zUZusXUqmQ2OR0k='
 $EsAlfa = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 function Es-Base32([byte[]]$b, [int]$n) {
@@ -622,6 +623,15 @@ function Es-UsoGravar([int]$seg) {
   if (-not $script:UsoFile) { $script:UsoFile = Join-Path $CfgDir 'uso.dat' }
   try { New-Item -ItemType Directory -Force $CfgDir | Out-Null; Set-Content -LiteralPath $script:UsoFile -Value "$seg" -Encoding ASCII } catch { }
 }
+function Es-Usos {
+  if (-not $script:UsosFile) { $script:UsosFile = Join-Path $CfgDir 'usos.dat' }
+  try { if (Test-Path -LiteralPath $script:UsosFile) { return [int](Get-Content -Raw -LiteralPath $script:UsosFile).Trim() } } catch { }
+  return 0
+}
+function Es-UsosInc {
+  if (-not $script:UsosFile) { $script:UsosFile = Join-Path $CfgDir 'usos.dat' }
+  try { New-Item -ItemType Directory -Force $CfgDir | Out-Null; Set-Content -LiteralPath $script:UsosFile -Value "$((Es-Usos) + 1)" -Encoding ASCII } catch { }
+}
 # janela que mostra o numero da maquina e pede o codigo; devolve $true se ativou
 function Pedir-Ativacao {
   $fp = Es-Fingerprint
@@ -667,7 +677,7 @@ function Pedir-Desbloqueio {
 function Verificar-Licenca {
   if (-not (Es-ProtegidoAtivo)) { return $true }
   if (Es-Desbloqueado) { return $true }
-  if ((Es-UsoSeg) -lt $EsTrialSeg) { return $true }   # primeiras 3 horas: livre, sem pedir nada
+  if ((Es-Usos) -lt $EsTrialUsos) { return $true }   # ainda dentro das utilizacoes livres
   return (Pedir-Desbloqueio)
 }
 function LEGACY_Verificar {
@@ -774,7 +784,7 @@ function Portao-Telegram {
   if ($script:Cfg.tgGate -ne 'True') { return $true }
   $val = Join-Path $CfgDir 'validade.dat'
   if (Es-ValidadeOk) { return $true }
-  if ((Es-UsoSeg) -lt $EsTrialSeg) { return $true }   # ainda na avaliacao: nao pede o nome
+  if ((Es-Usos) -lt $EsTrialUsos) { return $true }   # ainda na avaliacao: nao pede o nome
   $nome = Pedir-Nome
   if (-not $nome) { return $false }
   try {
@@ -1452,9 +1462,10 @@ function Iniciar {
   $destino = $txtDestino.Text.Trim().Trim('"')
   if (-not $destino) { [void][Windows.Forms.MessageBox]::Show('Escreva a pasta onde gravar os TIFF.', 'EasyScan'); $txtDestino.Focus(); return }
   try { New-Item -ItemType Directory -Force $destino | Out-Null } catch { [void][Windows.Forms.MessageBox]::Show("Nao consigo criar a pasta:`n$destino", 'EasyScan'); return }
-  if ((Es-ProtegidoAtivo) -and $script:UsoInicio -and -not (Es-Desbloqueado)) {
-    $segAgora = $script:UsoBase + [int]([DateTime]::UtcNow - $script:UsoInicio).TotalSeconds
-    if ($segAgora -ge $EsTrialSeg -and -not (Pedir-Desbloqueio)) { Log 'Avaliacao terminada. Acesso nao autorizado.'; return }
+  if ((Es-ProtegidoAtivo) -and -not (Es-Desbloqueado)) {
+    if ((Es-Usos) -ge $EsTrialUsos) {
+      if (-not (Pedir-Desbloqueio)) { Log 'Avaliacao terminada (10 utilizacoes). Acesso nao autorizado.'; return }
+    } else { Es-UsosInc }   # conta esta utilizacao
   }
   $script:Cfg.destino = $destino; $script:Cfg.motor = $script:Motor; $script:Cfg.formato = $script:Formato
   $script:Cfg.preview = [string]$chkPreview.Checked; $script:Cfg.youcamCmp = [string]$chkYce.Checked; Gravar-Config
@@ -1606,24 +1617,7 @@ function Definicoes {
 if (-not (Es-Admin) -and $script:Cfg.tgToken -and $script:Cfg.tgChat) { $script:Cfg.tgGate = 'True' }
 if (-not (Verificar-Licenca)) { exit }
 
-# contador de utilizacao (periodo de avaliacao de 3 horas)
-$script:UsoInicio = $null; $script:UsoBase = 0
-if ((Es-ProtegidoAtivo) -and -not (Es-Desbloqueado)) {
-  $script:UsoBase = Es-UsoSeg
-  $script:UsoInicio = [DateTime]::UtcNow
-  $script:UsoTimer = New-Object Windows.Forms.Timer
-  $script:UsoTimer.Interval = 60000
-  $script:UsoTimer.Add_Tick({
-    if (Es-Desbloqueado) { $script:UsoTimer.Stop(); return }
-    $seg = $script:UsoBase + [int]([DateTime]::UtcNow - $script:UsoInicio).TotalSeconds
-    Es-UsoGravar $seg
-    if ($seg -ge $EsTrialSeg -and -not $script:Ocupado) {
-      $script:UsoTimer.Stop()
-      if (Pedir-Desbloqueio) { $script:UsoTimer.Start() } else { $form.Close() }
-    }
-  })
-  $script:UsoTimer.Start()
-}
+# avaliacao por utilizacoes (contadas em cada MELHORAR, dentro de Iniciar)
 
 $form = New-Object EasyForm
 $form.Titulo = $(if (Es-Admin) { 'EASY SCAN   -   ADMINISTRADOR' } else { 'EASY SCAN' }); $form.Text = 'EasyScan'; $form.PodeMin = $true; $form.ClientSize = New-Object Drawing.Size 380, 826
@@ -1749,8 +1743,7 @@ $btnIniciar.Add_Click({ if ($script:Ocupado) { $script:Parar = $true; Log 'A par
 $btnDef.Add_Click({ if (-not $script:Ocupado) { Definicoes } })
 $btnAbrir.Add_Click({ $p = $txtDestino.Text.Trim().Trim('"'); if ($p -and (Test-Path -LiteralPath $p)) { Start-Process explorer.exe "`"$p`"" } })
 $form.Add_FormClosing({ param($s, $e)
-  if ($script:Ocupado) { $script:Parar = $true }
-  if ((Es-ProtegidoAtivo) -and $script:UsoInicio -and -not (Es-Desbloqueado)) { Es-UsoGravar ($script:UsoBase + [int]([DateTime]::UtcNow - $script:UsoInicio).TotalSeconds) } })
+  if ($script:Ocupado) { $script:Parar = $true } })
 
 # icone do EasyScan (igual ao do EasyPrint, mas "Scan") e atalho no Ambiente de trabalho
 $IcoFile = Join-Path $Aqui 'EasyScan.ico'
