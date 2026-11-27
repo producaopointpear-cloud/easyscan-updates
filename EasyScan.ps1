@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '1.4'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '1.5'   # numero da versao (para a atualizacao automatica)
 $Max4K     = 4096
 New-Item -ItemType Directory -Force $CfgDir | Out-Null
 
@@ -884,10 +884,10 @@ function Preparar-Upscayl {
   }
 }
 
-function Modelo-Auto([string]$tipo) { switch ($tipo) { 'texto' { 'ultrasharp-4x' } 'grafico' { 'digital-art-4x' } default { 'upscayl-standard-4x' } } }
+function Modelo-Auto([string]$tipo) { switch ($tipo) { 'texto' { 'nitido' } 'grafico' { 'digital-art-4x' } default { 'upscayl-standard-4x' } } }
 function Rotulo([string]$k) {
   switch ($k) { 'auto' { 'AUTO' } 'upscayl-standard-4x' { 'NOVA' } 'ultrasharp-4x' { 'LUMA' }
-                'digital-art-4x' { 'VIVID' } 'high-fidelity-4x' { 'PRIME' } 'youcam' { 'ZENIT' } default { $k } }
+                'digital-art-4x' { 'VIVID' } 'high-fidelity-4x' { 'PRIME' } 'nitido' { 'NITIDO' } 'youcam' { 'ZENIT' } default { $k } }
 }
 function Melhorar-Upscayl([string]$png, [string]$modelo, [int]$escala, [string]$saida) {
   if (-not $script:UpsPronto) { Preparar-Upscayl; $script:UpsPronto = $true }
@@ -1056,6 +1056,20 @@ function Preparar-YouCam([string]$tmp) {
     [void]$script:Browser.Call('Browser.setDownloadBehavior', (@{ behavior = 'allow'; downloadPath = $dl; eventsEnabled = $false } | ConvertTo-Json -Compress), 15)
   }
 }
+function Imagem-Preta([string]$png) {
+  # deteta imagem praticamente toda a preto (sinal de placa grafica sem suporte para o modo IA)
+  try {
+    $img = [Drawing.Bitmap]::FromFile($png)
+    try {
+      $w = $img.Width; $h = $img.Height; $op = 0; $pretos = 0
+      $sx = [Math]::Max(1, [int]($w / 64)); $sy = [Math]::Max(1, [int]($h / 64))
+      for ($y = 0; $y -lt $h; $y += $sy) { for ($x = 0; $x -lt $w; $x += $sx) {
+        $c = $img.GetPixel($x, $y); if ($c.A -gt 10) { $op++; if (($c.R + $c.G + $c.B) -lt 24) { $pretos++ } } } }
+      if ($op -lt 10) { return $false }
+      return (($pretos / [double]$op) -ge 0.95)
+    } finally { $img.Dispose() }
+  } catch { return $false }
+}
 function Correr-Motor([string]$k, [string]$png, [string]$tipo, [int]$w, [int]$h, [string]$tmp, [string]$nn) {
   $lado = [Math]::Max($w, $h)
   # imagem pequena: aumentar ate ~4K; imagem ja grande: so dar um toque, manter o tamanho
@@ -1065,13 +1079,26 @@ function Correr-Motor([string]$k, [string]$png, [string]$tipo, [int]$w, [int]$h,
     Preparar-YouCam $tmp
     $r = @(Melhorar-YouCam $png $tipo (Escala $lado $true) ("yce_bitmap_$nn"))[-1]
     $out = $r.ficheiro; $como = "MODO 5 $($r.modo)"
+  } elseif ($k -eq 'nitido') {
+    # modo sem IA: so aumenta e mantem as letras nitidas (nao usa a placa grafica)
+    $out = Join-Path $tmp ('r_{0}_nitido.png' -f $nn)
+    Redim-Png $png $out $finalLong
+    $como = 'NITIDO'
   } else {
     $src = $png; $srcLado = $lado
     if ($lado -gt $Max4K) { $src = Join-Path $tmp ('in_{0}.png' -f $nn); Redim-Png $png $src $Max4K; $srcLado = $Max4K }
     $esc = [int][Math]::Max(2, [Math]::Min(4, [Math]::Ceiling($finalLong / [double]$srcLado)))
     $out = Join-Path $tmp ('r_{0}_{1}.png' -f $nn, $k)
-    Melhorar-Upscayl $src $k $esc $out
     $como = "$(Rotulo $k) ${esc}x"
+    try {
+      Melhorar-Upscayl $src $k $esc $out
+      if (Imagem-Preta $out) { throw 'A placa grafica devolveu a imagem a preto.' }
+    } catch {
+      # placa grafica nao aguenta o modo IA (ou saiu a preto): usar o modo NITIDO, sem IA
+      Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
+      Redim-Png $png $out $finalLong
+      $como = 'NITIDO (auto)'
+    }
   }
   # ajustar ao tamanho final (reduz o 2x/4x que passou do alvo, ou repoe o tamanho original nas grandes)
   $dim = Tamanho-Png $out
@@ -1292,7 +1319,7 @@ function Tratar-Cdr([string]$cdr, [string]$destino, [string]$motor, [bool]$forca
         $gerados = New-Object System.Collections.ArrayList
         try {
           if ($preview -and -not $script:ModeloFixo) {
-            $lista = @('upscayl-standard-4x', 'ultrasharp-4x', 'digital-art-4x', 'high-fidelity-4x')
+            $lista = @('nitido', 'upscayl-standard-4x', 'ultrasharp-4x', 'digital-art-4x', 'high-fidelity-4x')
             if (($incluirYce -or $motor -eq 'youcam') -and $script:MostrarZenit) { $lista += 'youcam' }
             # gerar so a 1a (a recomendada); as outras geram-se so quando o utilizador carrega no botao
             $pre = $motor; if ($pre -eq 'auto' -or $pre -notin $lista) { $pre = Modelo-Auto $tipo }
@@ -1560,6 +1587,7 @@ $motores = @(
   @('ultrasharp-4x', 'Sem web - o mais nitido, bom para texto e contornos'),
   @('digital-art-4x', 'Sem web - ilustracoes, logotipos e desenhos'),
   @('high-fidelity-4x', 'Sem web - mais fiel ao original'),
+  @('nitido', 'Sem web - logotipos e texto: mantem as letras, nao usa a placa grafica'),
   @('youcam', 'Precisa de web - qualidade alta (pode ser mais lento), maximo 4096 px'))
 $i = 0
 foreach ($mt in $motores) {
