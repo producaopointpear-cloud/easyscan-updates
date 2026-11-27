@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '1.7'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '1.8'   # numero da versao (para a atualizacao automatica)
 $Max4K     = 4096
 New-Item -ItemType Directory -Force $CfgDir | Out-Null
 
@@ -82,13 +82,16 @@ public class EasyForm : Form {
     using (var f = new Font("Segoe UI", 11f, FontStyle.Bold))
     using (var sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
       g.DrawString(Titulo, f, Brushes.Black, new RectangleF(14, 0, (PodeMin ? Width - 90 : Width - 52), Barra), sf);
-    using (var pen = new Pen(Color.Black, 2f)) {
-      int cx = rX.X + rX.Width / 2, cy = Barra / 2;
-      g.DrawLine(pen, cx - 6, cy - 6, cx + 6, cy + 6); g.DrawLine(pen, cx + 6, cy - 6, cx - 6, cy + 6);
-    }
-    if (PodeMin) using (var penm = new Pen(Color.Black, 2f)) {
-      int mx = rMin.X + rMin.Width / 2, my = Barra / 2 + 6;
-      g.DrawLine(penm, mx - 6, my, mx + 6, my);
+    using (var black = new SolidBrush(Color.Black)) using (var yel = new Pen(ES.Amarelo, 2.2f)) {
+      int cyb = Barra / 2;
+      int cx = rX.X + rX.Width / 2;                    // fechar: bola preta com X amarelo
+      g.FillEllipse(black, cx - 11, cyb - 11, 22, 22);
+      g.DrawLine(yel, cx - 5, cyb - 5, cx + 5, cyb + 5); g.DrawLine(yel, cx + 5, cyb - 5, cx - 5, cyb + 5);
+      if (PodeMin) {                                   // minimizar: bola preta com traco amarelo
+        int mx = rMin.X + rMin.Width / 2;
+        g.FillEllipse(black, mx - 11, cyb - 11, 22, 22);
+        g.DrawLine(yel, mx - 5, cyb, mx + 5, cyb);
+      }
     }
     using (var pen = new Pen(Color.FromArgb(190, 190, 190))) using (var p = ES.Round(new RectangleF(0, 0, Width - 1, Height - 1), 12)) g.DrawPath(pen, p);
   }
@@ -904,7 +907,7 @@ function Rotulo([string]$k) {
 function Melhorar-Upscayl([string]$png, [string]$modelo, [int]$escala, [string]$saida) {
   if (-not $script:UpsPronto) { Preparar-Upscayl; $script:UpsPronto = $true }
   $err = $saida + '.err.txt'
-  $a = @('-i', "`"$png`"", '-o', "`"$saida`"", '-z', '4', '-s', "$escala", '-m', "`"$UpsModels`"", '-n', $modelo, '-f', 'png')
+  $a = @('-i', "`"$png`"", '-o', "`"$saida`"", '-z', '4', '-s', "$escala", '-t', '128', '-m', "`"$UpsModels`"", '-n', $modelo, '-f', 'png')
   $p = Start-Process -FilePath $UpsBin -ArgumentList $a -WorkingDirectory (Split-Path $UpsBin) -WindowStyle Hidden -PassThru -RedirectStandardError $err
   $iniUps = [DateTime]::UtcNow
   while (-not $p.HasExited) {
@@ -1178,8 +1181,8 @@ function Cmp-Fechar([string]$acao) {
 function Mostrar-Comparacao([string]$orig, $resultados, [string]$pre, [string]$nome, [string]$tag, [string]$tipo, $lista, [int]$w, [int]$h, [string]$tmp, [string]$nn, $gerados) {
   $script:Cmp = @{ acao = 'saltar'; modelo = $pre; nome = $nome; todas = $false; imgs = @{}; btns = [ordered]@{}; res = $resultados; png = $orig; tipo = $tipo; w = $w; h = $h; tmp = $tmp; nn = $nn; gerados = $gerados; fw = 1; fh = 1; gerando = $false }
   $C = $script:Cmp
-  $frm = New-Object EasyForm; $C.form = $frm
-  $frm.Titulo = "COMPARAR   -   $tag"; $frm.Text = 'EasyScan - comparar'
+  $frm = New-Object EasyForm; $C.form = $frm; $frm.PodeMin = $true
+  $frm.Titulo = "COMPARAR   -   $nome   (${w}x${h})"; $frm.Text = 'EasyScan - comparar'
   $wa = [Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position).WorkingArea
   $W = [Math]::Max(900, [Math]::Min(1500, $wa.Width - 60)); $H = [Math]::Max(640, [Math]::Min(980, $wa.Height - 60))
   $frm.ClientSize = New-Object Drawing.Size $W, $H; $frm.KeyPreview = $true
