@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '2.2'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '2.3'   # numero da versao (para a atualizacao automatica)
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288 } catch { }
@@ -541,8 +541,8 @@ function Verificar-Atualizacao {
     Remove-Item -LiteralPath $tmpPs -Force -ErrorAction SilentlyContinue
     Log-Update "atualizado de $EsVersao para $remota"
     [void][Windows.Forms.MessageBox]::Show("Atualizado para a versao $remota. O programa vai reabrir.", 'EasyScan', 'OK', 'Information')
-    $exe = Join-Path $Aqui 'EasyScan.exe'
-    if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe } else { Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList ('"' + (Join-Path $Aqui 'EasyScan.vbs') + '"') }
+    $wsc = Join-Path $env:WINDIR 'System32\wscript.exe'
+    Start-Process -FilePath $wsc -ArgumentList ('"' + (Join-Path $Aqui 'EasyScan.vbs') + '"')
     [Environment]::Exit(0)
   } catch { Log-Update "falha: $($_.Exception.Message)" }   # sem internet ou link errado: nao bloqueia, segue normal
 }
@@ -1777,9 +1777,8 @@ try {
           [EasyScanNative2.Sh]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero) } catch { }
   }
   $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'EasyScan.lnk'
-  $exe = Join-Path $Aqui 'EasyScan.exe'
-  $alvo = if (Test-Path -LiteralPath $exe) { $exe } else { Join-Path $env:WINDIR 'System32\wscript.exe' }
-  $args = if (Test-Path -LiteralPath $exe) { '' } else { '"' + (Join-Path $Aqui 'EasyScan.vbs') + '"' }
+  $alvo = Join-Path $env:WINDIR 'System32\wscript.exe'          # arranca pelo wscript (reconhecido): sem aviso SmartScreen
+  $args = '"' + (Join-Path $Aqui 'EasyScan.vbs') + '"'
   $sh = New-Object -ComObject WScript.Shell
   $atalho = $sh.CreateShortcut($lnk)
   if (-not (Test-Path -LiteralPath $lnk) -or $atalho.TargetPath -ne $alvo) {
