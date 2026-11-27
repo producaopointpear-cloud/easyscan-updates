@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '1.6'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '1.7'   # numero da versao (para a atualizacao automatica)
 $Max4K     = 4096
 New-Item -ItemType Directory -Force $CfgDir | Out-Null
 
@@ -159,18 +159,26 @@ public class EasyDrop : Control {
 
 // Barra de progresso preta com enchimento amarelo
 public class EasyProgress : Control {
-  int v; public int Value { get { return v; } set { v = Math.Max(0, Math.Min(100, value)); Invalidate(); } }
+  int v; System.Windows.Forms.Timer tmr; int fase; bool pulsar;
+  public int Value { get { return v; } set { v = Math.Max(0, Math.Min(100, value)); pulsar = false; Invalidate(); } }
   public EasyProgress() {
     SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer |
              ControlStyles.SupportsTransparentBackColor | ControlStyles.ResizeRedraw, true);
     BackColor = Color.Transparent; Height = 12;
   }
+  public void Iniciar() {
+    pulsar = true; fase = 0;
+    if (tmr == null) { tmr = new System.Windows.Forms.Timer(); tmr.Interval = 55; tmr.Tick += delegate { fase = (fase + 4) % 100; Invalidate(); }; }
+    tmr.Start();
+  }
+  public void Parar() { pulsar = false; if (tmr != null) tmr.Stop(); Invalidate(); }
   protected override void OnPaint(PaintEventArgs e) {
     var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
     var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f); float rad = (Height - 1.5f) / 2;
     using (var p = ES.Round(r, rad)) g.FillPath(Brushes.Black, p);
-    if (v > 0) {
-      float w = Math.Max(Height, (Width - 5) * v / 100f);
+    int nivel = pulsar ? fase : v;
+    if (nivel > 0) {
+      float w = Math.Max(Height, (Width - 5) * nivel / 100f);
       using (var b = new SolidBrush(ES.Amarelo)) using (var p = ES.Round(new RectangleF(2.5f, 2.5f, w, Height - 5.5f), (Height - 5.5f) / 2)) g.FillPath(b, p);
     }
   }
@@ -898,8 +906,10 @@ function Melhorar-Upscayl([string]$png, [string]$modelo, [int]$escala, [string]$
   $err = $saida + '.err.txt'
   $a = @('-i', "`"$png`"", '-o', "`"$saida`"", '-z', '4', '-s', "$escala", '-m', "`"$UpsModels`"", '-n', $modelo, '-f', 'png')
   $p = Start-Process -FilePath $UpsBin -ArgumentList $a -WorkingDirectory (Split-Path $UpsBin) -WindowStyle Hidden -PassThru -RedirectStandardError $err
+  $iniUps = [DateTime]::UtcNow
   while (-not $p.HasExited) {
     try { Esperar 250 } catch { try { $p.Kill() } catch { }; throw }
+    if (([DateTime]::UtcNow - $iniUps).TotalSeconds -gt 90) { try { $p.Kill() } catch { }; throw 'Este modo esta a demorar demasiado neste PC.' }
   }
   if (-not (Test-Path -LiteralPath $saida) -or (Get-Item -LiteralPath $saida).Length -eq 0) {
     $m = ''; if (Test-Path $err) { $m = (Get-Content -LiteralPath $err -Raw) -replace '\s+', ' ' }
@@ -1098,7 +1108,8 @@ function Correr-Motor([string]$k, [string]$png, [string]$tipo, [int]$w, [int]$h,
       Melhorar-Upscayl $src $k $esc $out
       if (Imagem-Preta $out) { throw 'A placa grafica devolveu a imagem a preto.' }
     } catch {
-      # placa grafica nao aguenta o modo IA (ou saiu a preto): usar o modo NITIDO, sem IA
+      if ($script:Parar) { throw }   # foi o utilizador a parar: nao continua
+      # placa grafica nao aguenta o modo IA, saiu a preto ou demorou demais: usar NITIDO, sem IA
       Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
       Redim-Png $png $out $finalLong
       $como = 'NITIDO (auto)'
@@ -1123,7 +1134,9 @@ function Escolher-Pre([string]$motor, [string]$tipo, $resultados) {
 function Cmp-Gerar([string]$k) {
   $C = $script:Cmp
   if ($C.imgs.ContainsKey($k)) { return $true }
-  $C.info.Text = "A gerar $(Rotulo $k)... aguarde (pode carregar em PARAR)"; [Windows.Forms.Application]::DoEvents()
+  $C.info.Text = "A gerar $(Rotulo $k)... aguarde (pode carregar em PARAR)"
+  $C.msg.Text = "A gerar $(Rotulo $k)...`r`naguarde - pode carregar em PARAR"
+  $C.busy.Visible = $true; $C.busy.BringToFront(); $C.bar.Iniciar(); [Windows.Forms.Application]::DoEvents()
   foreach ($bb in $C.btns.Values) { $bb.Enabled = $false }
   $C.gerando = $true
   try {
@@ -1133,10 +1146,13 @@ function Cmp-Gerar([string]$k) {
     if ($img.Width * $img.Height -gt $C.fw * $C.fh) { $C.fw = $img.Width; $C.fh = $img.Height; $C.ba.SetFrame($img.Width, $img.Height) }
     return $true
   } catch {
+    if ($script:Parar) { return $false }
     $C.info.Text = "$(Rotulo $k) nao deu: $($_.Exception.Message)"; return $false
   } finally {
     $C.gerando = $false
+    $C.bar.Parar(); $C.busy.Visible = $false
     foreach ($bb in $C.btns.Values) { $bb.Enabled = $true }
+    if ($script:Parar) { try { $C.form.Close() } catch { } }
   }
 }
 function Cmp-Direita([string]$k) {
@@ -1146,7 +1162,7 @@ function Cmp-Direita([string]$k) {
   $C.ba.SetRight($C.imgs[$k], 'DEPOIS - ' + (Rotulo $k))
   foreach ($kk in @($C.btns.Keys)) { $C.btns[$kk].SetDestaque($kk -eq $k) }
   $b = $C.imgs[$k]; $o = $C.imgs['original']
-  $C.info.Text = ('{0}   ->   {1}x{2} px   (original {3}x{4})' -f $C.res[$k].como, $b.Width, $b.Height, $o.Width, $o.Height)
+  $C.info.Text = ('{0}   ->   {1}x{2} px  a 300 DPI   (original {3}x{4})' -f $C.res[$k].como, $b.Width, $b.Height, $o.Width, $o.Height)
 }
 function Cmp-Esquerda([int]$i) {
   $C = $script:Cmp; $k = $C.esq[$i]
@@ -1163,7 +1179,7 @@ function Mostrar-Comparacao([string]$orig, $resultados, [string]$pre, [string]$n
   $script:Cmp = @{ acao = 'saltar'; modelo = $pre; nome = $nome; todas = $false; imgs = @{}; btns = [ordered]@{}; res = $resultados; png = $orig; tipo = $tipo; w = $w; h = $h; tmp = $tmp; nn = $nn; gerados = $gerados; fw = 1; fh = 1; gerando = $false }
   $C = $script:Cmp
   $frm = New-Object EasyForm; $C.form = $frm
-  $frm.Titulo = "COMPARAR   $tag   -   o Claude acha que e: $tipo"; $frm.Text = 'EasyScan - comparar'
+  $frm.Titulo = "COMPARAR   -   $tag"; $frm.Text = 'EasyScan - comparar'
   $wa = [Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position).WorkingArea
   $W = [Math]::Max(900, [Math]::Min(1500, $wa.Width - 60)); $H = [Math]::Max(640, [Math]::Min(980, $wa.Height - 60))
   $frm.ClientSize = New-Object Drawing.Size $W, $H; $frm.KeyPreview = $true
@@ -1223,7 +1239,19 @@ function Mostrar-Comparacao([string]$orig, $resultados, [string]$pre, [string]$n
   $dica.Text = 'Roda = zoom  |  arrastar = mover  |  duplo clique = 100%  |  1-5 = modo  |  Enter = gravar'
   $dica.Location = New-Object Drawing.Point 16, ($y0 + 148); $dica.Font = New-Object Drawing.Font 'Segoe UI', 8
 
-  $frm.Controls.AddRange(@($ba, $lE, $cb, $lD, $lN, $tN, $chk, $bG, $bS, $bP, $bT, $info, $dica))
+  # caixa 'a gerar' sobre a imagem, com mensagem e barra preta com o amarelo a subir
+  $busy = New-Object Windows.Forms.Panel
+  $busy.Size = New-Object Drawing.Size 480, 96
+  $busy.Location = New-Object Drawing.Point ([int](($W - 480) / 2)), ([int]((46 + ($H - 46 - 182)) / 2 - 48))
+  $busy.BackColor = [Drawing.Color]::FromArgb(248, 248, 248); $busy.BorderStyle = 'FixedSingle'; $busy.Visible = $false; $C.busy = $busy
+  $msg = New-Object Windows.Forms.Label; $msg.AutoSize = $false; $msg.Size = New-Object Drawing.Size 456, 38
+  $msg.Location = New-Object Drawing.Point 12, 12; $msg.TextAlign = 'MiddleCenter'
+  $msg.Font = New-Object Drawing.Font 'Segoe UI', 11, ([Drawing.FontStyle]::Bold); $C.msg = $msg
+  $cbar = New-Object EasyProgress; $cbar.Height = 18; $cbar.Location = New-Object Drawing.Point 16, 58; $cbar.Width = 448; $C.bar = $cbar
+  $busy.Controls.AddRange(@($msg, $cbar))
+
+  $frm.Controls.AddRange(@($ba, $lE, $cb, $lD, $lN, $tN, $chk, $bG, $bS, $bP, $bT, $info, $dica, $busy))
+  $busy.BringToFront()
   $frm.Add_KeyDown({ param($s, $e)
     if ($script:Cmp.tNome.Focused) { if ($e.KeyCode -eq 'Return') { Cmp-Fechar 'gravar' }; return }
     $n = [int]$e.KeyCode - [int][Windows.Forms.Keys]::D1
@@ -1408,7 +1436,7 @@ function Iniciar {
   if ($script:Cfg.tgAviso -eq 'True' -and $script:Cfg.tgToken) {
     try { [void](Telegram-Enviar ("EasyScan em uso`nPC: $env:COMPUTERNAME`nFicheiros: $($script:Fila.Count)`n$(Get-Date -Format 'dd-MM-yyyy HH:mm')")) } catch { Log "  (aviso nao enviado)" }
   }
-  $btnIniciar.Text = 'PARAR'; $drop.Enabled = $false; Bloquear-Opcoes $true
+  $btnIniciar.Text = 'PARAR'; $drop.Enabled = $false; Bloquear-Opcoes $true; $script:barra.Iniciar()
   $tot = @{ ok = 0; mantidos = 0; erros = 0 }; $pastas = New-Object System.Collections.ArrayList
   try {
     foreach ($cdr in @($script:Fila)) {
@@ -1424,6 +1452,7 @@ function Iniciar {
   } finally {
     Fechar-Chrome
     $script:Ocupado = $false; $script:Parar = $false; $script:ModeloFixo = $null
+    $script:barra.Parar(); $script:barra.Value = 0
     $btnIniciar.Text = 'MELHORAR'; $drop.Enabled = $true; Bloquear-Opcoes $false
   }
 }
