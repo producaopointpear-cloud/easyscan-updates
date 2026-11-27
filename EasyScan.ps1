@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '2.0'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '2.1'   # numero da versao (para a atualizacao automatica)
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288 } catch { }
@@ -490,8 +490,10 @@ public class Cdp : IDisposable {
 # ------------------------------------------------------------------ configuracao (fica neste PC, nao na pasta partilhada)
 function Ler-Config {
   $c = [ordered]@{ destino = ''; motor = 'auto'; formato = 'tif'; preview = 'True'; youcamCmp = 'False'; anthropicKey = ''; modelo = 'claude-haiku-5-5'; chrome = ''; tgToken = ''; tgChat = ''; tgAviso = 'False'; tgGate = 'False'; tgMensagem = 'Autoriza abrir o EasyScan?'; tgNome = ''; updateUrl = '' }
-  if (Test-Path $CfgFile) {
-    try { $j = Get-Content -Raw -LiteralPath $CfgFile -Encoding UTF8 | ConvertFrom-Json
+  $src = $CfgFile
+  if (-not (Test-Path -LiteralPath $src)) { $b = Join-Path $Aqui 'config.json'; if (Test-Path -LiteralPath $b) { $src = $b } }
+  if (Test-Path -LiteralPath $src) {
+    try { $j = Get-Content -Raw -LiteralPath $src -Encoding UTF8 | ConvertFrom-Json
           foreach ($k in @($c.Keys)) { if ($null -ne $j.$k -and "$($j.$k)" -ne '') { $c[$k] = "$($j.$k)" } } } catch { }
   }
   return $c
@@ -504,6 +506,18 @@ if (-not (Test-Path -LiteralPath $CfgFile)) {
 $script:Cfg = Ler-Config
 
 # ---- atualizacao automatica (opcional): descarrega o EasyScan.ps1 novo de um link teu ----
+function Versao-Maior([string]$a, [string]$b) {
+  # devolve $true se a > b, parte a parte (assim 1.10 > 1.9, ao contrario de comparar como numero)
+  $pa = @(($a -replace '[^0-9.]', '') -split '\.'); $pb = @(($b -replace '[^0-9.]', '') -split '\.')
+  for ($i = 0; $i -lt [Math]::Max($pa.Count, $pb.Count); $i++) {
+    $xa = 0; $xb = 0
+    if ($i -lt $pa.Count) { [void][int]::TryParse($pa[$i], [ref]$xa) }
+    if ($i -lt $pb.Count) { [void][int]::TryParse($pb[$i], [ref]$xb) }
+    if ($xa -gt $xb) { return $true }; if ($xa -lt $xb) { return $false }
+  }
+  return $false
+}
+function Log-Update([string]$t) { try { New-Item -ItemType Directory -Force $CfgDir | Out-Null; [IO.File]::AppendAllText((Join-Path $CfgDir 'update.log'), ((Get-Date).ToString('yyyy-MM-dd HH:mm:ss') + '  ' + $t + [Environment]::NewLine)) } catch { } }
 function Verificar-Atualizacao {
   $base = $script:Cfg.updateUrl
   if (-not $base) { return }
@@ -515,8 +529,8 @@ function Verificar-Atualizacao {
     # compara como numero (1.3 > 1.2); se nao der, compara texto
     $nova = $false
     $rn = 0.0; $ln = 0.0
-    if ([double]::TryParse(($remota -replace ',', '.'), [ref]$rn) -and [double]::TryParse(($EsVersao -replace ',', '.'), [ref]$ln)) { $nova = ($rn -gt $ln) } else { $nova = ($remota -ne $EsVersao) }
-    if (-not $nova) { return }
+    $nova = (Versao-Maior $remota $EsVersao)
+    if (-not $nova) { Log-Update "ok - ja esta na versao $EsVersao (remota $remota)"; return }
     $novoPs = $wc.DownloadString($base + '/EasyScan.ps1')
     if ($novoPs.Length -lt 2000 -or $novoPs -notmatch 'EasyScan') { return }   # seguranca: tem de parecer o programa
     $tmpPs = (Join-Path $Aqui 'EasyScan.ps1') + '.new'
@@ -525,11 +539,12 @@ function Verificar-Atualizacao {
     try { $vbs = $wc.DownloadString($base + '/corel_pagina2_tiff.vbs'); if ($vbs.Length -gt 200) { [IO.File]::WriteAllText((Join-Path $Aqui 'corel_pagina2_tiff.vbs'), $vbs) } } catch { }
     Copy-Item -LiteralPath $tmpPs -Destination (Join-Path $Aqui 'EasyScan.ps1') -Force
     Remove-Item -LiteralPath $tmpPs -Force -ErrorAction SilentlyContinue
+    Log-Update "atualizado de $EsVersao para $remota"
     [void][Windows.Forms.MessageBox]::Show("Atualizado para a versao $remota. O programa vai reabrir.", 'EasyScan', 'OK', 'Information')
     $exe = Join-Path $Aqui 'EasyScan.exe'
     if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe } else { Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList ('"' + (Join-Path $Aqui 'EasyScan.vbs') + '"') }
     [Environment]::Exit(0)
-  } catch { }   # sem internet ou link errado: nao bloqueia, segue normal
+  } catch { Log-Update "falha: $($_.Exception.Message)" }   # sem internet ou link errado: nao bloqueia, segue normal
 }
 try { Verificar-Atualizacao } catch { }
 if ($script:Cfg.motor -eq 'upscayl') { $script:Cfg.motor = 'auto' }
