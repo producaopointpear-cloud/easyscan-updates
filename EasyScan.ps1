@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '1.5'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '1.6'   # numero da versao (para a atualizacao automatica)
 $Max4K     = 4096
 New-Item -ItemType Directory -Force $CfgDir | Out-Null
 
@@ -65,7 +65,7 @@ public static class ES {
 // Janela sem moldura, cantos redondos, barra amarela com titulo e X (como o painel EasyPrint)
 public class EasyForm : Form {
   public string Titulo = "EASYSCAN"; public const int Barra = 36;
-  bool arrastar; Point off; Rectangle rX;
+  bool arrastar; Point off; Rectangle rX; Rectangle rMin; public bool PodeMin = false;
   public EasyForm() {
     FormBorderStyle = FormBorderStyle.None; DoubleBuffered = true; BackColor = ES.Painel;
     StartPosition = FormStartPosition.CenterScreen; Font = new Font("Segoe UI", 9f);
@@ -74,27 +74,31 @@ public class EasyForm : Form {
   protected override void OnResize(EventArgs e) {
     base.OnResize(e);
     if (Width > 0 && Height > 0) using (var p = ES.Round(new RectangleF(0, 0, Width, Height), 12)) Region = new Region(p);
-    rX = new Rectangle(Width - 38, 0, 38, Barra); Invalidate();
+    rX = new Rectangle(Width - 38, 0, 38, Barra); rMin = new Rectangle(Width - 76, 0, 38, Barra); Invalidate();
   }
   protected override void OnPaint(PaintEventArgs e) {
     var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
     using (var b = new SolidBrush(ES.Amarelo)) g.FillRectangle(b, 0, 0, Width, Barra);
     using (var f = new Font("Segoe UI", 11f, FontStyle.Bold))
     using (var sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
-      g.DrawString(Titulo, f, Brushes.Black, new RectangleF(14, 0, Width - 52, Barra), sf);
+      g.DrawString(Titulo, f, Brushes.Black, new RectangleF(14, 0, (PodeMin ? Width - 90 : Width - 52), Barra), sf);
     using (var pen = new Pen(Color.Black, 2f)) {
       int cx = rX.X + rX.Width / 2, cy = Barra / 2;
       g.DrawLine(pen, cx - 6, cy - 6, cx + 6, cy + 6); g.DrawLine(pen, cx + 6, cy - 6, cx - 6, cy + 6);
     }
+    if (PodeMin) using (var penm = new Pen(Color.Black, 2f)) {
+      int mx = rMin.X + rMin.Width / 2, my = Barra / 2 + 6;
+      g.DrawLine(penm, mx - 6, my, mx + 6, my);
+    }
     using (var pen = new Pen(Color.FromArgb(190, 190, 190))) using (var p = ES.Round(new RectangleF(0, 0, Width - 1, Height - 1), 12)) g.DrawPath(pen, p);
   }
   protected override void OnMouseDown(MouseEventArgs e) {
-    if (e.Y < Barra) { if (rX.Contains(e.Location)) { Close(); return; } arrastar = true; off = e.Location; }
+    if (e.Y < Barra) { if (rX.Contains(e.Location)) { Close(); return; } if (PodeMin && rMin.Contains(e.Location)) { WindowState = FormWindowState.Minimized; return; } arrastar = true; off = e.Location; }
     base.OnMouseDown(e);
   }
   protected override void OnMouseMove(MouseEventArgs e) {
     if (arrastar) Location = new Point(Location.X + e.X - off.X, Location.Y + e.Y - off.Y);
-    Cursor = (e.Y < Barra && rX.Contains(e.Location)) ? Cursors.Hand : Cursors.Default;
+    Cursor = (e.Y < Barra && (rX.Contains(e.Location) || (PodeMin && rMin.Contains(e.Location)))) ? Cursors.Hand : Cursors.Default;
     base.OnMouseMove(e);
   }
   protected override void OnMouseUp(MouseEventArgs e) { arrastar = false; base.OnMouseUp(e); }
@@ -1566,7 +1570,7 @@ if ((Es-ProtegidoAtivo) -and -not (Es-Desbloqueado)) {
 }
 
 $form = New-Object EasyForm
-$form.Titulo = 'EASY SCAN'; $form.Text = 'EasyScan'; $form.ClientSize = New-Object Drawing.Size 380, 826
+$form.Titulo = $(if (Es-Admin) { 'EASY SCAN   -   ADMINISTRADOR' } else { 'EASY SCAN' }); $form.Text = 'EasyScan'; $form.PodeMin = $true; $form.ClientSize = New-Object Drawing.Size 380, 826
 $M = 22; $L = 336
 
 $drop = New-Object EasyDrop; $drop.Location = New-Object Drawing.Point $M, 52; $drop.Size = New-Object Drawing.Size $L, 92
