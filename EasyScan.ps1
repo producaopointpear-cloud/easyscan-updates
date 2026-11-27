@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '1.3'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '1.4'   # numero da versao (para a atualizacao automatica)
 $Max4K     = 4096
 New-Item -ItemType Directory -Force $CfgDir | Out-Null
 
@@ -547,6 +547,24 @@ function Es-CodigoEsperado([string]$fp) {
   $mac = $hm.ComputeHash([Text.Encoding]::UTF8.GetBytes((Es-Normaliza $fp)))
   return Es-Grupos (Es-Base32 $mac 15)
 }
+# versao ADMINISTRADOR: existe admin.dat (com a assinatura certa) na pasta do programa
+$EsAdminFile = Join-Path $Aqui 'admin.dat'
+$script:EsAdminCache = $null
+function Es-Admin {
+  if ($null -ne $script:EsAdminCache) { return $script:EsAdminCache }
+  $r = $false
+  try {
+    if (Test-Path -LiteralPath $EsAdminFile) {
+      $k = [Convert]::FromBase64String($EsSecret)
+      $hm = New-Object Security.Cryptography.HMACSHA256(, $k)
+      $mac = $hm.ComputeHash([Text.Encoding]::UTF8.GetBytes('EASYSCAN-ADMIN'))
+      $esp = ([BitConverter]::ToString($mac) -replace '-', '').ToUpper()
+      $r = ((Get-Content -Raw -LiteralPath $EsAdminFile).Trim().ToUpper() -eq $esp)
+    }
+  } catch { }
+  $script:EsAdminCache = $r
+  return $r
+}
 function Es-ValidadeOk {
   $val = Join-Path $CfgDir 'validade.dat'
   try { if (Test-Path -LiteralPath $val) { $t = [DateTime]::Parse((Get-Content -Raw -LiteralPath $val), $null, [Globalization.DateTimeStyles]::RoundtripKind); return ((Get-Date) -lt $t) } } catch { }
@@ -605,9 +623,10 @@ function Pedir-Ativacao {
   return $script:LicOk
 }
 function Es-Desbloqueado { return ((Es-Licenciado) -or (Es-ValidadeOk)) }
-function Es-ProtegidoAtivo { return ($EsProtegido -or ($script:Cfg.tgGate -eq 'True')) }
+function Es-ProtegidoAtivo { if (Es-Admin) { return $false }; return ($EsProtegido -or ($script:Cfg.tgGate -eq 'True')) }
 # o que fazer quando a avaliacao termina: pedir codigo OU, se os avisos estiverem ligados, pedir autorizacao
 function Pedir-Desbloqueio {
+  if (Es-Admin) { return $true }
   if ($script:Cfg.tgGate -eq 'True') { return (Portao-Telegram) }
   if ($EsProtegido) { return (Pedir-Ativacao) }
   return $true
@@ -718,6 +737,7 @@ function Pedir-Nome {
   return $script:NomeVal
 }
 function Portao-Telegram {
+  if (Es-Admin) { return $true }
   if ($script:Cfg.tgGate -ne 'True') { return $true }
   $val = Join-Path $CfgDir 'validade.dat'
   if (Es-ValidadeOk) { return $true }
@@ -879,7 +899,7 @@ function Melhorar-Upscayl([string]$png, [string]$modelo, [int]$escala, [string]$
   }
   if (-not (Test-Path -LiteralPath $saida) -or (Get-Item -LiteralPath $saida).Length -eq 0) {
     $m = ''; if (Test-Path $err) { $m = (Get-Content -LiteralPath $err -Raw) -replace '\s+', ' ' }
-    if ($m -match 'vulkan|gpu') { $m = 'placa grafica sem suporte Vulkan - use o motor YouCam neste PC. ' + $m }
+    if ($m -match 'vulkan|gpu') { $m = 'placa grafica sem suporte Vulkan - use o modo ZENIT neste PC. ' + $m }
     throw "Upscayl falhou: $m"
   }
 }
@@ -911,7 +931,7 @@ function Esperar-Js([string]$js, [int]$seg, [string]$oque) {
     if ($v -and "$v" -ne 'False') { return $v }
     Esperar 700
   }
-  throw "O YouCam demorou demasiado ($oque)."
+  throw "O modo ZENIT demorou demasiado ($oque)."
 }
 
 function Abrir-Chrome([string]$dlDir) {
@@ -952,7 +972,7 @@ function Garantir-Login {
       'EasyScan', 'OK', 'Information')
     Abrir-YouCam
   }
-  throw 'Sem sessao iniciada no YouCam.'
+  throw 'Sem sessao iniciada no modo ZENIT.'
 }
 
 $JS_MODO = @'
@@ -998,7 +1018,7 @@ function Melhorar-YouCam([string]$png, [string]$tipo, [int]$escala, [string]$eti
   # enviar a imagem para o campo de ficheiro da pagina
   $doc = $script:Page.Call('DOM.getDocument', '{"depth":0}', 15) | ConvertFrom-Json
   $q = $script:Page.Call('DOM.querySelector', (@{ nodeId = $doc.result.root.nodeId; selector = '#interaction-tool-bar-main-file-input' } | ConvertTo-Json -Compress), 15) | ConvertFrom-Json
-  if (-not $q.result.nodeId) { throw 'Nao encontrei o botao "Enviar imagem" do YouCam.' }
+  if (-not $q.result.nodeId) { throw 'Nao encontrei o botao de envio do modo ZENIT.' }
   [void]$script:Page.Call('DOM.setFileInputFiles', (@{ files = @($png); nodeId = $q.result.nodeId } | ConvertTo-Json -Compress), 30)
   [void](Esperar-Js "!!document.querySelector('button[class*=option-chips_option]')" 90 'carregar a imagem')
   Esperar 500
@@ -1012,8 +1032,8 @@ function Melhorar-YouCam([string]$png, [string]$tipo, [int]$escala, [string]$eti
     Esperar 1500
     $v = ''; try { $v = Ev $JS_FEITO 15 } catch { }
     if ($v -eq 'ok') { break }
-    if ($v -like 'erro*') { throw "YouCam: $v" }
-    if ([DateTime]::UtcNow -gt $fim) { throw 'O YouCam demorou mais de 5 minutos a melhorar.' }
+    if ($v -like 'erro*') { throw "ZENIT: $v" }
+    if ([DateTime]::UtcNow -gt $fim) { throw 'O modo ZENIT demorou mais de 5 minutos a melhorar.' }
   }
   Get-ChildItem -LiteralPath $script:DlDir -Filter "$etiqueta*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
   $r = Ev ($JS_BAIXAR -replace '@NOME@', $etiqueta); if ($r -ne 'ok') { throw "Nao consegui descarregar ($r)." }
@@ -1024,7 +1044,7 @@ function Melhorar-YouCam([string]$png, [string]$tipo, [int]$escala, [string]$eti
          Where-Object { $_.Extension -notin @('.crdownload', '.tmp') -and $_.Length -gt 0 } | Select-Object -First 1
     if ($f) { Esperar 500; return @{ ficheiro = $f.FullName; modo = "$modo ${escala}x" } }
   }
-  throw 'O ficheiro do YouCam nao chegou a ser descarregado.'
+  throw 'O ficheiro do modo ZENIT nao chegou a ser descarregado.'
 }
 
 # ------------------------------------------------------------------ correr um motor (Upscayl ou YouCam)
@@ -1041,7 +1061,7 @@ function Correr-Motor([string]$k, [string]$png, [string]$tipo, [int]$w, [int]$h,
   # imagem pequena: aumentar ate ~4K; imagem ja grande: so dar um toque, manter o tamanho
   $finalLong = if ($lado -lt $Max4K) { [int][Math]::Min($Max4K, $lado * 4) } else { $lado }
   if ($k -eq 'youcam') {
-    if ($lado -gt $Max4K) { throw "O YouCam nao aceita imagens com mais de 4096 px (esta tem $lado px). Use um motor Upscayl." }
+    if ($lado -gt $Max4K) { throw "O modo ZENIT nao aceita imagens com mais de 4096 px (esta tem $lado px). Use outro modo." }
     Preparar-YouCam $tmp
     $r = @(Melhorar-YouCam $png $tipo (Escala $lado $true) ("yce_bitmap_$nn"))[-1]
     $out = $r.ficheiro; $como = "MODO 5 $($r.modo)"
@@ -1385,8 +1405,55 @@ function Juntar-Ficheiros([string[]]$lista) {
   elseif ($script:Fila.Count -gt 1) { $drop.Textos("$($script:Fila.Count) ficheiros", 'prontos - carregue em MELHORAR') }
 }
 
+function Definicoes-Simples {
+  $f = New-Object EasyForm; $f.Titulo = 'DEFINICOES'; $f.ClientSize = New-Object Drawing.Size 400, 190; $f.StartPosition = 'CenterParent'
+  $l = New-Object Windows.Forms.Label; $l.Text = 'Caminho do chrome.exe (vazio = automatico):'; $l.AutoSize = $true; $l.Location = New-Object Drawing.Point 22, 50
+  $tChr = New-Object Windows.Forms.TextBox; $tChr.Text = $script:Cfg.chrome; $tChr.Location = New-Object Drawing.Point 22, 68; $tChr.Width = 356
+  $v = New-Object Windows.Forms.Label; $v.Text = "EasyScan v$EsVersao"; $v.AutoSize = $true; $v.ForeColor = [Drawing.Color]::Gray; $v.Location = New-Object Drawing.Point 22, 100
+  $ok = New-Object EasyButton; $ok.Text = 'GRAVAR'; $ok.SetDestaque($true); $ok.Size = New-Object Drawing.Size 174, 40; $ok.Location = New-Object Drawing.Point 22, 132
+  $cx = New-Object EasyButton; $cx.Text = 'CANCELAR'; $cx.Size = New-Object Drawing.Size 174, 40; $cx.Location = New-Object Drawing.Point 204, 132
+  $ok.Add_Click({ $script:Cfg.chrome = $tChr.Text.Trim().Trim('"'); Gravar-Config; $f.Close() })
+  $cx.Add_Click({ $f.Close() })
+  $f.Controls.AddRange(@($l, $tChr, $v, $ok, $cx))
+  [void]$f.ShowDialog($form)
+}
+# cria no ambiente de trabalho o "EasyScan Instalacao.zip" para os colegas (com a chave e a autorizacao ligada)
+function Criar-Instalacao {
+  if (-not $script:Cfg.anthropicKey) {
+    $r = [Windows.Forms.MessageBox]::Show('Ainda nao ha chave do Claude nas DEFINICOES: na instalacao os nomes das imagens nao vao funcionar. Continuar mesmo assim?', 'EasyScan', 'YesNo', 'Warning')
+    if ($r -ne 'Yes') { return }
+  }
+  if (-not ($script:Cfg.tgToken -and $script:Cfg.tgChat)) {
+    [void][Windows.Forms.MessageBox]::Show('Falta o codigo de ligacao ou o destino dos avisos: sem isso a instalacao nao consegue pedir autorizacao.', 'EasyScan', 'OK', 'Warning'); return
+  }
+  $desk = [Environment]::GetFolderPath('Desktop')
+  $zip = Join-Path $desk 'EasyScan Instalacao.zip'
+  $tmp = Join-Path $env:TEMP ('es_inst_' + [guid]::NewGuid().ToString('N'))
+  $dst = Join-Path $tmp 'EasyScan'
+  [Windows.Forms.Cursor]::Current = [Windows.Forms.Cursors]::WaitCursor
+  try {
+    New-Item -ItemType Directory -Force $dst | Out-Null
+    $fora = @('admin.dat', 'config.json', 'EasyScan.icover', 'Claude outputs', 'desktop.ini')
+    Get-ChildItem -LiteralPath $Aqui -Force | Where-Object { ($fora -notcontains $_.Name) -and ($_.Name -notlike 'EasyScan_Ativador*') -and ($_.Name -notlike '*.zip') } |
+      ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $dst -Recurse -Force }
+    $c = [ordered]@{ destino = ''; motor = $script:Cfg.motor; formato = 'tif'; preview = 'True'; youcamCmp = 'False'
+      anthropicKey = $script:Cfg.anthropicKey; modelo = $script:Cfg.modelo; chrome = ''
+      tgToken = $script:Cfg.tgToken; tgChat = $script:Cfg.tgChat; tgAviso = 'False'; tgGate = 'True'
+      tgMensagem = $script:Cfg.tgMensagem; tgNome = ''; updateUrl = $script:Cfg.updateUrl }
+    $c | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $dst 'config.json') -Encoding UTF8
+    if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+    [IO.Compression.ZipFile]::CreateFromDirectory($tmp, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
+    [void][Windows.Forms.MessageBox]::Show("Pronto: 'EasyScan Instalacao.zip' esta no ambiente de trabalho.`nE esse que se da aos colegas.", 'EasyScan', 'OK', 'Information')
+  } catch {
+    [void][Windows.Forms.MessageBox]::Show("Nao consegui criar a instalacao:`n$($_.Exception.Message)", 'EasyScan', 'OK', 'Warning')
+  } finally {
+    [Windows.Forms.Cursor]::Current = [Windows.Forms.Cursors]::Default
+    try { Remove-Item -LiteralPath $tmp -Recurse -Force } catch { }
+  }
+}
 function Definicoes {
-  $f = New-Object EasyForm; $f.Titulo = 'DEFINICOES'; $f.ClientSize = New-Object Drawing.Size 400, 610; $f.StartPosition = 'CenterParent'
+  if (-not (Es-Admin)) { Definicoes-Simples; return }
+  $f = New-Object EasyForm; $f.Titulo = 'DEFINICOES (ADMINISTRADOR)'; $f.ClientSize = New-Object Drawing.Size 400, 660; $f.StartPosition = 'CenterParent'
   $mk = { param($t, $v, $pw)
     $l = New-Object Windows.Forms.Label; $l.Text = $t; $l.AutoSize = $true; $l.Location = New-Object Drawing.Point 22, $script:yy; $f.Controls.Add($l)
     $tb = New-Object Windows.Forms.TextBox; $tb.Text = $v; $tb.Location = New-Object Drawing.Point 22, ($script:yy + 18); $tb.Width = 356; $tb.UseSystemPasswordChar = $pw; $f.Controls.Add($tb)
@@ -1436,8 +1503,11 @@ function Definicoes {
     catch { [void][Windows.Forms.MessageBox]::Show("Nao deu: $($_.Exception.Message)", 'EasyScan', 'OK', 'Warning') }
   })
 
-  $ok = New-Object EasyButton; $ok.Text = 'GRAVAR'; $ok.SetDestaque($true); $ok.Size = New-Object Drawing.Size 174, 40; $ok.Location = New-Object Drawing.Point 22, 556
-  $cx = New-Object EasyButton; $cx.Text = 'CANCELAR'; $cx.Size = New-Object Drawing.Size 174, 40; $cx.Location = New-Object Drawing.Point 204, 556
+  $bInst = New-Object EasyButton; $bInst.Text = 'CRIAR INSTALACAO PARA COLEGAS'; $bInst.Size = New-Object Drawing.Size 356, 38; $bInst.Location = New-Object Drawing.Point 22, 556
+  $bInst.Add_Click({ & $grava; Criar-Instalacao })
+  $f.Controls.Add($bInst)
+  $ok = New-Object EasyButton; $ok.Text = 'GRAVAR'; $ok.SetDestaque($true); $ok.Size = New-Object Drawing.Size 174, 40; $ok.Location = New-Object Drawing.Point 22, 604
+  $cx = New-Object EasyButton; $cx.Text = 'CANCELAR'; $cx.Size = New-Object Drawing.Size 174, 40; $cx.Location = New-Object Drawing.Point 204, 604
   $ok.Add_Click({ & $grava; $f.Close() })
   $cx.Add_Click({ $f.Close() })
   $f.Controls.AddRange(@($ok, $cx))
@@ -1445,6 +1515,8 @@ function Definicoes {
 }
 
 # ------------------------------------------------------------------ janela
+# versao INSTALACAO: a autorizacao fica sempre ligada (nao se desliga nas DEFINICOES)
+if (-not (Es-Admin) -and $script:Cfg.tgToken -and $script:Cfg.tgChat) { $script:Cfg.tgGate = 'True' }
 if (-not (Verificar-Licenca)) { exit }
 
 # contador de utilizacao (periodo de avaliacao de 3 horas)
@@ -1481,7 +1553,7 @@ $btnPasta = New-Object EasyButton; $btnPasta.Text = '...'; $btnPasta.Size = New-
 $lblM = New-Object Windows.Forms.Label; $lblM.Text = 'Motor de melhoria:'; $lblM.AutoSize = $true; $lblM.Font = $lbl.Font; $lblM.Location = New-Object Drawing.Point $M, 218
 $tip = New-Object Windows.Forms.ToolTip
 $script:MotorBtns = [ordered]@{}
-$script:MostrarZenit = (-not $EsProtegido) -or (Es-Licenciado)   # o modo online so aparece depois de ativar
+$script:MostrarZenit = (Es-Admin) -or (Es-ValidadeOk) -or (Es-Licenciado)   # o modo online so aparece depois de ativar
 $motores = @(
   @('auto', 'Sem web - escolhe o modo conforme a imagem'),
   @('upscayl-standard-4x', 'Sem web - equilibrado, bom para fotografias'),
@@ -1519,7 +1591,7 @@ $chkPreview = New-Object Windows.Forms.CheckBox; $chkPreview.Text = 'Comparar AN
 $chkPreview.Location = New-Object Drawing.Point ($M + 2), 370; $chkPreview.BackColor = [Drawing.Color]::Transparent
 $chkPreview.Font = New-Object Drawing.Font 'Segoe UI', 9, ([Drawing.FontStyle]::Bold); $chkPreview.Checked = ($script:Cfg.preview -eq 'True')
 $tip.SetToolTip($chkPreview, 'Gera a imagem com todos os motores e abre uma janela com a barra ANTES / DEPOIS para escolher')
-$chkYce = New-Object Windows.Forms.CheckBox; $chkYce.Text = 'Incluir tambem o YouCam na comparacao'; $chkYce.AutoSize = $true
+$chkYce = New-Object Windows.Forms.CheckBox; $chkYce.Text = 'Incluir tambem o ZENIT na comparacao'; $chkYce.AutoSize = $true
 $chkYce.Location = New-Object Drawing.Point ($M + 2), 392; $chkYce.BackColor = [Drawing.Color]::Transparent; $chkYce.Checked = ($script:Cfg.youcamCmp -eq 'True')
 if (-not $script:MostrarZenit) { $chkYce.Checked = $false; $chkYce.Visible = $false }
 $chkTexto = New-Object Windows.Forms.CheckBox; $chkTexto.Text = 'Tratar todas as imagens como texto'; $chkTexto.AutoSize = $true
