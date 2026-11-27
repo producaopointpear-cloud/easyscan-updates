@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '2.3'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '2.4'   # numero da versao (para a atualizacao automatica)
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288 } catch { }
@@ -1776,18 +1776,20 @@ try {
     try { Add-Type -Name Sh -Namespace EasyScanNative2 -MemberDefinition '[DllImport("shell32.dll")] public static extern void SHChangeNotify(int e, uint f, IntPtr a, IntPtr b);'
           [EasyScanNative2.Sh]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero) } catch { }
   }
-  $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'EasyScan.lnk'
   $alvo = Join-Path $env:WINDIR 'System32\wscript.exe'          # arranca pelo wscript (reconhecido): sem aviso SmartScreen
   $args = '"' + (Join-Path $Aqui 'EasyScan.vbs') + '"'
   $sh = New-Object -ComObject WScript.Shell
-  $atalho = $sh.CreateShortcut($lnk)
-  if (-not (Test-Path -LiteralPath $lnk) -or $atalho.TargetPath -ne $alvo) {
-    $atalho.TargetPath = $alvo
-    $atalho.Arguments = $args
-    $atalho.WorkingDirectory = $Aqui
-    $atalho.IconLocation = "$IcoFile,0"
-    $atalho.Description = 'EasyScan - melhorar imagens do CorelDRAW'
-    $atalho.Save()
+  # esconde o EasyScan.exe (ja nao e preciso; arranca-se pelo wscript) para ninguem lhe clicar
+  try { $ex = Join-Path $Aqui 'EasyScan.exe'; if (Test-Path -LiteralPath $ex) { (Get-Item -LiteralPath $ex -Force).Attributes = 'Hidden, Archive' } } catch { }
+  # cria o atalho com o logotipo no Ambiente de trabalho E dentro da pasta (clica-se este, nao o .bat)
+  foreach ($dir in @(([Environment]::GetFolderPath('Desktop')), $Aqui)) {
+    $lnk = Join-Path $dir 'EasyScan.lnk'
+    $atalho = $sh.CreateShortcut($lnk)
+    if (-not (Test-Path -LiteralPath $lnk) -or $atalho.TargetPath -ne $alvo -or $atalho.Arguments -ne $args) {
+      $atalho.TargetPath = $alvo; $atalho.Arguments = $args; $atalho.WorkingDirectory = $Aqui
+      $atalho.IconLocation = "$IcoFile,0"; $atalho.Description = 'EasyScan - melhorar imagens do CorelDRAW'
+      $atalho.Save()
+    }
   }
 } catch { Log "Aviso (icone/atalho): $($_.Exception.Message)" }
 
