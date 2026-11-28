@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '3.1'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '3.2'   # numero da versao (para a atualizacao automatica)
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288 } catch { }
@@ -603,6 +603,7 @@ function Verificar-Atualizacao {
     Copy-Item -LiteralPath $tmpPs -Destination (Join-Path $Aqui 'EasyScan.ps1') -Force
     Remove-Item -LiteralPath $tmpPs -Force -ErrorAction SilentlyContinue
     Log-Update "atualizado de $EsVersao para $remota"
+    try { [IO.File]::WriteAllText((Join-Path $CfgDir 'atualizado.flag'), $remota) } catch { }
     # sem caixa do Windows: a versao nova mostra o aviso 'Atualizado' com o design EasyScan ao abrir
     $wsc = Join-Path $env:WINDIR 'System32\wscript.exe'
     Start-Process -FilePath $wsc -ArgumentList ('"' + (Join-Path $Aqui 'EasyScan.vbs') + '"')
@@ -614,14 +615,16 @@ try { Verificar-Atualizacao } catch { }
 try {
   $marcaVer = Join-Path $CfgDir 'versao.txt'
   $vAnt = ''; if (Test-Path -LiteralPath $marcaVer) { $vAnt = ([IO.File]::ReadAllText($marcaVer)).Trim() }
+  $flag = Join-Path $CfgDir 'atualizado.flag'
+  if (Test-Path -LiteralPath $flag) { Remove-Item -LiteralPath $flag -Force -ErrorAction SilentlyContinue; $vAnt = '?' }
   if ($vAnt -ne $EsVersao) {
     New-Item -ItemType Directory -Force $CfgDir | Out-Null; [IO.File]::WriteAllText($marcaVer, $EsVersao)
     $acabou = $false
     if ($vAnt) { $acabou = $true }
-    else { $ul = Join-Path $CfgDir 'update.log'; if (Test-Path -LiteralPath $ul) { $ult = @(Get-Content -LiteralPath $ul -Tail 1); if ($ult.Count -and $ult[0] -match 'atualizado de') { $acabou = $true } } }
+    else { $ul = Join-Path $CfgDir 'update.log'; if (Test-Path -LiteralPath $ul) { if (@(Get-Content -LiteralPath $ul -Tail 4) -match "atualizado de .* para $([regex]::Escape($EsVersao))") { $acabou = $true } } }
     if ($acabou) { $av = New-Object EasyAviso 'Atualizado', ('Vers' + [char]0x00E3 + "o $EsVersao"); [void]$av.ShowDialog(); $av.Dispose() }
   }
-} catch { }
+} catch { Log-Update "aviso falhou: $($_.Exception.Message)" }
 if ($script:Cfg.motor -eq 'upscayl') { $script:Cfg.motor = 'auto' }
 if ($script:Cfg.formato -notin @('tif', 'png', 'jpg')) { $script:Cfg.formato = 'tif' }
 $script:ModeloFixo = $null
@@ -1789,8 +1792,16 @@ $txtLog.Multiline = $true; $txtLog.ReadOnly = $true; $txtLog.ScrollBars = 'Verti
 $txtLog.Font = New-Object Drawing.Font 'Consolas', 8.5; $txtLog.BackColor = [Drawing.Color]::FromArgb(248, 248, 248)
 $txtLog.Location = New-Object Drawing.Point $M, (556 + $dy); $txtLog.Size = New-Object Drawing.Size $L, (138 - [int]($dy / 2))
 
-$btnDef = New-Object EasyButton; $btnDef.SetEstilo(2); $btnDef.Text = 'DEFINICOES'; $btnDef.Size = New-Object Drawing.Size 166, 36; $btnDef.Location = New-Object Drawing.Point $M, (704 + [int]($dy / 2))
-$btnAbrir = New-Object EasyButton; $btnAbrir.SetEstilo(2); $btnAbrir.Text = 'ABRIR PASTA'; $btnAbrir.Size = New-Object Drawing.Size 166, 36; $btnAbrir.Location = New-Object Drawing.Point ($M + 170), (704 + [int]($dy / 2))
+$fBar = New-Object Drawing.Font 'Segoe UI', 8.5, ([Drawing.FontStyle]::Bold); $yBar = 708 + [int]($dy / 2)
+$btnDef = New-Object EasyButton; $btnDef.SetEstilo(2); $btnDef.Text = 'DEFINICOES'; $btnDef.Font = $fBar; $btnDef.Size = New-Object Drawing.Size 120, 28; $btnDef.Location = New-Object Drawing.Point $M, $yBar
+$btnAbrir = New-Object EasyButton; $btnAbrir.SetEstilo(2); $btnAbrir.Font = $fBar
+if (Es-Admin) {
+  $btnAbrir.Text = 'PASTA DOS FICHEIROS GRAVADOS'; $btnAbrir.Size = New-Object Drawing.Size ($L + 4 - 126), 28; $btnAbrir.Location = New-Object Drawing.Point ($M + 126), $yBar
+} else {
+  $btnDef.Visible = $false   # o cliente nao tem definicoes
+  $btnAbrir.Text = 'ABRIR A PASTA DOS FICHEIROS GRAVADOS'; $btnAbrir.Size = New-Object Drawing.Size ($L + 4), 28; $btnAbrir.Location = New-Object Drawing.Point $M, $yBar
+}
+$tip.SetToolTip($btnAbrir, 'Abre a pasta onde o EasyScan grava os ficheiros melhorados')
 
 $logo = New-Object EasyLogo; $logo.Size = New-Object Drawing.Size 58, 56; $logo.Location = New-Object Drawing.Point $M, (764 + [int]($dy / 2))
 $cpy = New-Object Windows.Forms.Label; $cpy.Text = [char]0x00A9 + ' Copyright by Graphic Producer 2026'; $cpy.AutoSize = $true
