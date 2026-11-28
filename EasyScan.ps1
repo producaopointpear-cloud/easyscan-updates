@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '3.0'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '3.1'   # numero da versao (para a atualizacao automatica)
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288 } catch { }
@@ -1758,25 +1758,36 @@ $chkPreview = New-Object Windows.Forms.CheckBox; $chkPreview.Text = 'Comparar AN
 $chkPreview.Location = New-Object Drawing.Point ($M + 2), (370 + $dy); $chkPreview.BackColor = [Drawing.Color]::Transparent
 $chkPreview.Font = New-Object Drawing.Font 'Segoe UI', 9, ([Drawing.FontStyle]::Bold); $chkPreview.Checked = ($script:Cfg.preview -eq 'True')
 $tip.SetToolTip($chkPreview, 'Gera a imagem com todos os motores e abre uma janela com a barra ANTES / DEPOIS para escolher')
+$chkPreview.Visible = $false   # substituida pelos dois botoes em destaque
+$fMod = New-Object Drawing.Font 'Segoe UI', 9, ([Drawing.FontStyle]::Bold); $wMod = [int](($L + 4 - 6) / 2)
+$btnCmp = New-Object EasyButton; $btnCmp.SetEstilo(1); $btnCmp.Text = 'VER ANTES / DEPOIS'; $btnCmp.Font = $fMod
+$btnCmp.Size = New-Object Drawing.Size $wMod, 30; $btnCmp.Location = New-Object Drawing.Point $M, (366 + $dy)
+$btnAut = New-Object EasyButton; $btnAut.SetEstilo(1); $btnAut.Text = ('TUDO AUTOM' + [char]0x00C1 + 'TICO'); $btnAut.Font = $fMod
+$btnAut.Size = New-Object Drawing.Size $wMod, 30; $btnAut.Location = New-Object Drawing.Point ($M + $wMod + 6), (366 + $dy)
+$tip.SetToolTip($btnCmp, 'Abre a janela ANTES / DEPOIS para escolher o melhor motor em cada imagem')
+$tip.SetToolTip($btnAut, 'Faz tudo sozinho com o motor escolhido, sem abrir a janela ANTES / DEPOIS')
+function Modo-Cmp([bool]$v) { $chkPreview.Checked = $v; $btnCmp.SetDestaque($v); $btnAut.SetDestaque(-not $v); $chkYce.Enabled = $v }
+$btnCmp.Add_Click({ Modo-Cmp $true }); $btnAut.Add_Click({ Modo-Cmp $false })
+$form.Controls.AddRange(@($btnCmp, $btnAut))
 $chkYce = New-Object Windows.Forms.CheckBox; $chkYce.Text = 'Incluir tambem o ZENIT na comparacao'; $chkYce.AutoSize = $true
-$chkYce.Location = New-Object Drawing.Point ($M + 2), (392 + $dy); $chkYce.BackColor = [Drawing.Color]::Transparent; $chkYce.Checked = ($script:Cfg.youcamCmp -eq 'True')
+$chkYce.Location = New-Object Drawing.Point ($M + 2), (404 + $dy); $chkYce.BackColor = [Drawing.Color]::Transparent; $chkYce.Checked = ($script:Cfg.youcamCmp -eq 'True')
 if (-not $script:MostrarZenit) { $chkYce.Checked = $false; $chkYce.Visible = $false }
 $chkTexto = New-Object Windows.Forms.CheckBox; $chkTexto.Text = 'Tratar todas as imagens como texto'; $chkTexto.AutoSize = $true
-$chkTexto.Location = New-Object Drawing.Point ($M + 2), (414 + $dy); $chkTexto.BackColor = [Drawing.Color]::Transparent
+$chkTexto.Location = New-Object Drawing.Point ($M + 2), (426 + $dy); $chkTexto.BackColor = [Drawing.Color]::Transparent
 $chkCorel = New-Object Windows.Forms.CheckBox; $chkCorel.Text = 'Colocar os TIFF no CorelDRAW (pagina 2)'; $chkCorel.AutoSize = $true
-$chkCorel.Location = New-Object Drawing.Point ($M + 2), (436 + $dy); $chkCorel.BackColor = [Drawing.Color]::Transparent
+$chkCorel.Location = New-Object Drawing.Point ($M + 2), (448 + $dy); $chkCorel.BackColor = [Drawing.Color]::Transparent
 $tip.SetToolTip($chkCorel, 'No fim, cria uma pagina 2 no .cdr aberto com os TIFF no lugar dos bitmaps (a pagina 1 fica igual). So com TIFF.')
 
 $btnIniciar = New-Object EasyButton; $btnIniciar.SetEstilo(3); $btnIniciar.Text = 'MELHORAR'
 $btnIniciar.Font = New-Object Drawing.Font 'Segoe UI', 11, ([Drawing.FontStyle]::Bold)
-$btnIniciar.Size = New-Object Drawing.Size ($L + 4), 46; $btnIniciar.Location = New-Object Drawing.Point $M, (466 + $dy)
+$btnIniciar.Size = New-Object Drawing.Size ($L + 4), 46; $btnIniciar.Location = New-Object Drawing.Point $M, (478 + $dy)
 
-$script:barra = New-Object EasyProgress; $script:barra.Location = New-Object Drawing.Point $M, (522 + $dy); $script:barra.Width = $L
+$script:barra = New-Object EasyProgress; $script:barra.Location = New-Object Drawing.Point $M, (534 + $dy); $script:barra.Width = $L
 
 $script:txtLog = New-Object Windows.Forms.TextBox; $txtLog = $script:txtLog
 $txtLog.Multiline = $true; $txtLog.ReadOnly = $true; $txtLog.ScrollBars = 'Vertical'; $txtLog.WordWrap = $true
 $txtLog.Font = New-Object Drawing.Font 'Consolas', 8.5; $txtLog.BackColor = [Drawing.Color]::FromArgb(248, 248, 248)
-$txtLog.Location = New-Object Drawing.Point $M, (544 + $dy); $txtLog.Size = New-Object Drawing.Size $L, (150 - [int]($dy / 2))
+$txtLog.Location = New-Object Drawing.Point $M, (556 + $dy); $txtLog.Size = New-Object Drawing.Size $L, (138 - [int]($dy / 2))
 
 $btnDef = New-Object EasyButton; $btnDef.SetEstilo(2); $btnDef.Text = 'DEFINICOES'; $btnDef.Size = New-Object Drawing.Size 166, 36; $btnDef.Location = New-Object Drawing.Point $M, (704 + [int]($dy / 2))
 $btnAbrir = New-Object EasyButton; $btnAbrir.SetEstilo(2); $btnAbrir.Text = 'ABRIR PASTA'; $btnAbrir.Size = New-Object Drawing.Size 166, 36; $btnAbrir.Location = New-Object Drawing.Point ($M + 170), (704 + [int]($dy / 2))
@@ -1804,10 +1815,11 @@ function Escolher-Formato([string]$f) {
 function Bloquear-Opcoes([bool]$sim) {
   foreach ($b in $script:MotorBtns.Values) { $b.Enabled = -not $sim }
   foreach ($b in $script:FmtBtns.Values) { $b.Enabled = -not $sim }
-  $chkPreview.Enabled = -not $sim; $chkYce.Enabled = -not $sim; $chkTexto.Enabled = -not $sim; $chkCorel.Enabled = -not $sim
+  $btnCmp.Enabled = -not $sim; $btnAut.Enabled = -not $sim; $chkPreview.Enabled = -not $sim; $chkYce.Enabled = (-not $sim) -and $chkPreview.Checked; $chkTexto.Enabled = -not $sim; $chkCorel.Enabled = -not $sim
 }
 Escolher-Motor $script:Cfg.motor
 Escolher-Formato $script:Cfg.formato
+Modo-Cmp $chkPreview.Checked
 
 $drop.Add_DragEnter({ param($s, $e)
   if (-not $script:Ocupado -and $e.Data.GetDataPresent([Windows.Forms.DataFormats]::FileDrop)) { $e.Effect = 'Copy'; $drop.SetQuente($true) } else { $e.Effect = 'None' } })
