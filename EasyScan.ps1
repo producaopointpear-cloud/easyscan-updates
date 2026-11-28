@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '3.2'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '3.3'   # numero da versao (para a atualizacao automatica)
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288 } catch { }
@@ -184,16 +184,72 @@ public class EasyDrop : Control {
 // Barra de progresso cinzento claro com enchimento amarelo
 // Aviso pequeno com o design EasyScan (cinzento claro, cantos redondos, sombra, logotipo)
 public class EasyAviso : Form {
-  public EasyAviso(string titulo, string sub) {
+  public EasyAviso(string titulo, string sub) : this(titulo, sub, Color.FromArgb(240, 240, 240)) { }
+  public EasyAviso(string titulo, string sub, Color fundo) {
     FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.CenterScreen; ShowInTaskbar = false; TopMost = true;
-    Size = new Size(300, 196); BackColor = Color.FromArgb(240, 240, 240); DoubleBuffered = true;
-    var lg = new EasyLogo(); lg.Location = new Point((300 - 74) / 2 + 3, 24); Controls.Add(lg);
-    var t = new Label(); t.Text = titulo; t.Font = new Font("Segoe UI", 15, FontStyle.Bold); t.AutoSize = false; t.TextAlign = ContentAlignment.MiddleCenter;
-    t.Size = new Size(300, 32); t.Location = new Point(0, 104); t.BackColor = Color.Transparent; Controls.Add(t);
-    var v = new Label(); v.Text = sub; v.Font = new Font("Segoe UI", 10); v.ForeColor = Color.FromArgb(90, 90, 90); v.AutoSize = false; v.TextAlign = ContentAlignment.MiddleCenter;
-    v.Size = new Size(300, 24); v.Location = new Point(0, 140); v.BackColor = Color.Transparent; Controls.Add(v);
+    BackColor = fundo; DoubleBuffered = true;
+    int m = 22;   // margem igual a toda a volta
+    var ft = new Font("Segoe UI", 14, FontStyle.Bold); var fs = new Font("Segoe UI", 9.5f);
+    Size st = TextRenderer.MeasureText(titulo ?? "", ft); Size ss = string.IsNullOrEmpty(sub) ? Size.Empty : TextRenderer.MeasureText(sub, fs);
+    int cw = Math.Max(70, Math.Max(st.Width, ss.Width)); int W = cw + 2 * m;
+    var lg = new EasyLogo(); lg.Location = new Point((W - 74) / 2 + 3, m); Controls.Add(lg);
+    int y = m + 70 + 4;
+    var t = new Label(); t.Text = titulo; t.Font = ft; t.AutoSize = false; t.TextAlign = ContentAlignment.MiddleCenter;
+    t.Size = new Size(W, st.Height); t.Location = new Point(0, y); t.BackColor = Color.Transparent; Controls.Add(t); y += st.Height;
+    Label v = null;
+    if (!string.IsNullOrEmpty(sub)) {
+      v = new Label(); v.Text = sub; v.Font = fs; v.ForeColor = Color.FromArgb(90, 90, 90); v.AutoSize = false; v.TextAlign = ContentAlignment.MiddleCenter;
+      v.Size = new Size(W, ss.Height); v.Location = new Point(0, y); v.BackColor = Color.Transparent; Controls.Add(v); y += ss.Height;
+    }
+    ClientSize = new Size(W, y + m);
     var tm = new System.Windows.Forms.Timer(); tm.Interval = 2800; tm.Tick += delegate { tm.Stop(); Close(); }; tm.Start();
-    Click += delegate { Close(); }; t.Click += delegate { Close(); }; v.Click += delegate { Close(); }; lg.Click += delegate { Close(); };
+    Click += delegate { Close(); }; t.Click += delegate { Close(); }; lg.Click += delegate { Close(); }; if (v != null) v.Click += delegate { Close(); };
+  }
+  protected override CreateParams CreateParams { get { var cp = base.CreateParams; cp.ClassStyle |= 0x20000; return cp; } }   // sombra
+  protected override void OnResize(EventArgs e) {
+    base.OnResize(e);
+    using (var p = ES.Round(new RectangleF(0, 0, Width, Height), 16)) Region = new Region(p);
+  }
+}
+
+// Caixa de mensagem com o design EasyScan: branca, cantos redondos, sombra, logotipo em cima
+public static class EasyBox {
+  public static DialogResult Show(string text) { return Show(text, "EasyScan", MessageBoxButtons.OK, MessageBoxIcon.None); }
+  public static DialogResult Show(string text, string caption) { return Show(text, caption, MessageBoxButtons.OK, MessageBoxIcon.None); }
+  public static DialogResult Show(string text, string caption, MessageBoxButtons b) { return Show(text, caption, b, MessageBoxIcon.None); }
+  public static DialogResult Show(string text, string caption, MessageBoxButtons b, MessageBoxIcon i) {
+    using (var f = new EasyMsgForm(text, b)) { return f.ShowDialog(); }
+  }
+}
+public class EasyMsgForm : Form {
+  MessageBoxButtons bt;
+  public EasyMsgForm(string text, MessageBoxButtons b) {
+    bt = b; FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.CenterScreen; ShowInTaskbar = false; TopMost = true;
+    BackColor = Color.White; DoubleBuffered = true; KeyPreview = true;
+    int W = 360; var fnt = new Font("Segoe UI", 10.5f); text = text ?? "";
+    Size ts = TextRenderer.MeasureText(text, fnt, new Size(W - 48, 2000), TextFormatFlags.WordBreak);
+    var lg = new EasyLogo(); lg.Location = new Point((W - 74) / 2 + 3, 22); Controls.Add(lg);
+    var t = new Label(); t.Text = text; t.Font = fnt; t.AutoSize = false; t.TextAlign = ContentAlignment.MiddleCenter; t.BackColor = Color.Transparent;
+    t.Size = new Size(W - 48, ts.Height + 8); t.Location = new Point(24, 102); Controls.Add(t);
+    int y = 102 + ts.Height + 8 + 16; var bf = new Font("Segoe UI", 10, FontStyle.Bold);
+    if (b == MessageBoxButtons.OK) {
+      var o = new EasyButton(); o.SetEstilo(2); o.Text = "OK"; o.Font = bf; o.Size = new Size(130, 40); o.Location = new Point((W - 130) / 2, y);
+      o.Click += delegate { DialogResult = DialogResult.OK; }; Controls.Add(o);
+    } else {
+      bool yn = b != MessageBoxButtons.OKCancel;
+      var s1 = new EasyButton(); s1.SetEstilo(2); s1.Text = yn ? "SIM" : "OK"; s1.Font = bf; s1.Size = new Size(130, 40); s1.Location = new Point(W / 2 - 136, y);
+      s1.Click += delegate { DialogResult = yn ? DialogResult.Yes : DialogResult.OK; };
+      var n1 = new EasyButton(); n1.SetEstilo(1); n1.Text = yn ? "N\u00C3O" : "CANCELAR"; n1.Font = bf; n1.Size = new Size(130, 40); n1.Location = new Point(W / 2 + 6, y);
+      n1.Click += delegate { DialogResult = yn ? DialogResult.No : DialogResult.Cancel; };
+      Controls.Add(s1); Controls.Add(n1);
+    }
+    ClientSize = new Size(W, y + 40 + 22);
+  }
+  protected override void OnKeyDown(KeyEventArgs e) {
+    base.OnKeyDown(e);
+    bool yn = bt == MessageBoxButtons.YesNo || bt == MessageBoxButtons.YesNoCancel;
+    if (e.KeyCode == Keys.Escape) DialogResult = bt == MessageBoxButtons.OK ? DialogResult.OK : (yn ? DialogResult.No : DialogResult.Cancel);
+    else if (e.KeyCode == Keys.Enter) DialogResult = yn ? DialogResult.Yes : DialogResult.OK;
   }
   protected override CreateParams CreateParams { get { var cp = base.CreateParams; cp.ClassStyle |= 0x20000; return cp; } }   // sombra
   protected override void OnResize(EventArgs e) {
@@ -736,7 +792,7 @@ function Pedir-Ativacao {
       New-Item -ItemType Directory -Force $CfgDir | Out-Null
       Set-Content -LiteralPath $licFile -Value (Es-Normaliza $tc.Text) -Encoding ASCII
       $script:LicOk = $true; $f.Close()
-    } else { [void][Windows.Forms.MessageBox]::Show('Codigo errado para este computador. Confirme que copiou bem o numero e o codigo.', 'EasyScan', 'OK', 'Warning') }
+    } else { [void][EasyBox]::Show('Codigo errado para este computador. Confirme que copiou bem o numero e o codigo.', 'EasyScan', 'OK', 'Warning') }
   })
   $bx.Add_Click({ $script:LicOk = $false; $f.Close() })
   $f.Controls.AddRange(@($t1, $l2, $tx, $bc, $l3, $tc, $ba, $bx))
@@ -780,7 +836,7 @@ function LEGACY_Verificar {
       New-Item -ItemType Directory -Force $CfgDir | Out-Null
       Set-Content -LiteralPath $licFile -Value (Es-Normaliza $tc.Text) -Encoding ASCII
       $script:LicOk = $true; $f.Close()
-    } else { [void][Windows.Forms.MessageBox]::Show('Codigo errado para este computador. Confirme que copiou bem o numero e o codigo.', 'EasyScan', 'OK', 'Warning') }
+    } else { [void][EasyBox]::Show('Codigo errado para este computador. Confirme que copiou bem o numero e o codigo.', 'EasyScan', 'OK', 'Warning') }
   })
   $bx.Add_Click({ $script:LicOk = $false; $f.Close() })
   $f.Controls.AddRange(@($t1, $l2, $tx, $bc, $l3, $tc, $ba, $bx))
@@ -870,11 +926,11 @@ function Portao-Telegram {
     if ($dias -gt 0) {
       (Get-Date).AddDays($dias).ToString('o') | Set-Content -LiteralPath $val -Encoding ASCII
       $script:Cfg.tgNome = $nome; Gravar-Config
-      [void][Windows.Forms.MessageBox]::Show("Acesso autorizado por $(TgDurTexto $dias).", 'EasyScan', 'OK', 'Information'); return $true
+      $av = New-Object EasyAviso 'Autorizado', '', ([Drawing.Color]::White); [void]$av.ShowDialog(); $av.Dispose(); return $true
     }
-    [void][Windows.Forms.MessageBox]::Show('Pedido recusado.', 'EasyScan', 'OK', 'Information'); return $false
+    [void][EasyBox]::Show('Pedido recusado.', 'EasyScan', 'OK', 'Information'); return $false
   } catch {
-    [void][Windows.Forms.MessageBox]::Show("Nao foi possivel pedir autorizacao:`n$($_.Exception.Message)", 'EasyScan', 'OK', 'Warning'); return $false
+    [void][EasyBox]::Show("Nao foi possivel pedir autorizacao:`n$($_.Exception.Message)", 'EasyScan', 'OK', 'Warning'); return $false
   }
 }
 # =====================================================================================================
@@ -1091,7 +1147,7 @@ function Garantir-Login {
   $js = "[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Sair')"
   for ($i = 0; $i -lt 3; $i++) {
     if (Ev $js) { return }
-    [void][Windows.Forms.MessageBox]::Show(
+    [void][EasyBox]::Show(
       "Na janela que abriu, inicie sessao com a conta da empresa (so e preciso fazer isto uma vez neste PC)." + [Environment]::NewLine + "Depois carregue em OK.",
       'EasyScan', 'OK', 'Information')
     Abrir-YouCam
@@ -1379,7 +1435,7 @@ function Mostrar-Comparacao([string]$orig, $resultados, [string]$pre, [string]$n
     if (-not $script:Cmp) { return }
     if ($script:Cmp.viaBotao) { return }                               # fechado por um botao: segue normal
     if ($script:Cmp.gerando) { $script:Parar = $true; $e.Cancel = $true; return }   # a gerar: aborta e fecha a seguir
-    $r = [Windows.Forms.MessageBox]::Show('Quer cancelar e parar o tratamento das imagens?', 'EasyScan', 'YesNo', 'Question')
+    $r = [EasyBox]::Show('Quer cancelar e parar o tratamento das imagens?', 'EasyScan', 'YesNo', 'Question')
     if ($r -eq 'Yes') { $script:Cmp.acao = 'parar'; $script:Parar = $true } else { $e.Cancel = $true } })
   Cmp-Direita $pre
   $frm.StartPosition = 'Manual'; $frm.Location = New-Object Drawing.Point ($wa.X + [int](($wa.Width - $W) / 2)), ($wa.Y + [int](($wa.Height - $H) / 2))
@@ -1543,10 +1599,10 @@ function Tratar-Cdr([string]$cdr, [string]$destino, [string]$motor, [bool]$forca
 
 function Iniciar {
   if ($script:Ocupado) { return }
-  if ($script:Fila.Count -eq 0) { [void][Windows.Forms.MessageBox]::Show('Arraste primeiro um ficheiro .cdr ou uma imagem para a janela.', 'EasyScan'); return }
+  if ($script:Fila.Count -eq 0) { [void][EasyBox]::Show('Arraste primeiro um ficheiro .cdr ou uma imagem para a janela.', 'EasyScan'); return }
   $destino = $txtDestino.Text.Trim().Trim('"')
-  if (-not $destino) { [void][Windows.Forms.MessageBox]::Show('Escreva a pasta onde gravar os TIFF.', 'EasyScan'); $txtDestino.Focus(); return }
-  try { New-Item -ItemType Directory -Force $destino | Out-Null } catch { [void][Windows.Forms.MessageBox]::Show("Nao consigo criar a pasta:`n$destino", 'EasyScan'); return }
+  if (-not $destino) { [void][EasyBox]::Show('Escreva a pasta onde gravar os TIFF.', 'EasyScan'); $txtDestino.Focus(); return }
+  try { New-Item -ItemType Directory -Force $destino | Out-Null } catch { [void][EasyBox]::Show("Nao consigo criar a pasta:`n$destino", 'EasyScan'); return }
   if ((Es-ProtegidoAtivo) -and -not (Es-Desbloqueado)) {
     if ((Es-Usos) -ge $EsTrialUsos) {
       if (-not (Pedir-Desbloqueio)) { Log 'Avaliacao terminada (10 utilizacoes). Acesso nao autorizado.'; return }
@@ -1603,11 +1659,11 @@ function Definicoes-Simples {
 # cria no ambiente de trabalho o "EasyScan Instalacao.zip" para os colegas (com a chave e a autorizacao ligada)
 function Criar-Instalacao {
   if (-not $script:Cfg.anthropicKey) {
-    $r = [Windows.Forms.MessageBox]::Show('Ainda nao ha chave do Claude nas DEFINICOES: na instalacao os nomes das imagens nao vao funcionar. Continuar mesmo assim?', 'EasyScan', 'YesNo', 'Warning')
+    $r = [EasyBox]::Show('Ainda nao ha chave do Claude nas DEFINICOES: na instalacao os nomes das imagens nao vao funcionar. Continuar mesmo assim?', 'EasyScan', 'YesNo', 'Warning')
     if ($r -ne 'Yes') { return }
   }
   if (-not ($script:Cfg.tgToken -and $script:Cfg.tgChat)) {
-    [void][Windows.Forms.MessageBox]::Show('Falta o codigo de ligacao ou o destino dos avisos: sem isso a instalacao nao consegue pedir autorizacao.', 'EasyScan', 'OK', 'Warning'); return
+    [void][EasyBox]::Show('Falta o codigo de ligacao ou o destino dos avisos: sem isso a instalacao nao consegue pedir autorizacao.', 'EasyScan', 'OK', 'Warning'); return
   }
   $desk = [Environment]::GetFolderPath('Desktop')
   $zip = Join-Path $desk 'EasyScan Instalacao.zip'
@@ -1626,9 +1682,9 @@ function Criar-Instalacao {
     $c | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $dst 'config.json') -Encoding UTF8
     if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
     [IO.Compression.ZipFile]::CreateFromDirectory($tmp, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
-    [void][Windows.Forms.MessageBox]::Show("Pronto: 'EasyScan Instalacao.zip' esta no ambiente de trabalho.`nE esse que se da aos colegas.", 'EasyScan', 'OK', 'Information')
+    [void][EasyBox]::Show("Pronto: 'EasyScan Instalacao.zip' esta no ambiente de trabalho.`nE esse que se da aos colegas.", 'EasyScan', 'OK', 'Information')
   } catch {
-    [void][Windows.Forms.MessageBox]::Show("Nao consegui criar a instalacao:`n$($_.Exception.Message)", 'EasyScan', 'OK', 'Warning')
+    [void][EasyBox]::Show("Nao consegui criar a instalacao:`n$($_.Exception.Message)", 'EasyScan', 'OK', 'Warning')
   } finally {
     [Windows.Forms.Cursor]::Current = [Windows.Forms.Cursors]::Default
     try { Remove-Item -LiteralPath $tmp -Recurse -Force } catch { }
@@ -1676,14 +1732,14 @@ function Definicoes {
   }
   $bCht.Add_Click({
     try { & $grava; $id = Telegram-DescobrirChat
-      if ($id) { $tCht.Text = $id; [void][Windows.Forms.MessageBox]::Show("Destino encontrado: $id", 'EasyScan') }
-      else { [void][Windows.Forms.MessageBox]::Show('Nao encontrei mensagens. Abra a app de avisos, envie /start ao destino e depois carregue aqui.', 'EasyScan') } }
-    catch { [void][Windows.Forms.MessageBox]::Show($_.Exception.Message, 'EasyScan') }
+      if ($id) { $tCht.Text = $id; [void][EasyBox]::Show("Destino encontrado: $id", 'EasyScan') }
+      else { [void][EasyBox]::Show('Nao encontrei mensagens. Abra a app de avisos, envie /start ao destino e depois carregue aqui.', 'EasyScan') } }
+    catch { [void][EasyBox]::Show($_.Exception.Message, 'EasyScan') }
   })
   $bTest.Add_Click({
     try { & $grava
-      if (Telegram-Enviar ("Teste do EasyScan - esta a funcionar! " + (Get-Date -Format 'HH:mm'))) { [void][Windows.Forms.MessageBox]::Show('Mensagem enviada. Confirme no telemovel.', 'EasyScan') } }
-    catch { [void][Windows.Forms.MessageBox]::Show("Nao deu: $($_.Exception.Message)", 'EasyScan', 'OK', 'Warning') }
+      if (Telegram-Enviar ("Teste do EasyScan - esta a funcionar! " + (Get-Date -Format 'HH:mm'))) { [void][EasyBox]::Show('Mensagem enviada. Confirme no telemovel.', 'EasyScan') } }
+    catch { [void][EasyBox]::Show("Nao deu: $($_.Exception.Message)", 'EasyScan', 'OK', 'Warning') }
   })
 
   $bInst = New-Object EasyButton; $bInst.Text = 'CRIAR INSTALACAO PARA COLEGAS'; $bInst.Size = New-Object Drawing.Size 356, 38; $bInst.Location = New-Object Drawing.Point 22, 556
@@ -1907,5 +1963,5 @@ Log 'Arraste um .cdr ou imagens (JPG, PNG, TIF), confirme a pasta e carregue em 
 try { [void]$form.ShowDialog() }
 catch {
   $m = $_.Exception.ToString(); try { Add-Content -LiteralPath $LogFile -Value $m } catch { }
-  [void][Windows.Forms.MessageBox]::Show($m, 'EasyScan - erro')
+  try { [void][EasyBox]::Show($m, 'EasyScan - erro') } catch { [void][Windows.Forms.MessageBox]::Show($m, 'EasyScan - erro') }
 }
