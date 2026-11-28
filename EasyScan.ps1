@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '4.3'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '4.4'   # numero da versao (para a atualizacao automatica)
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288 } catch { }
@@ -1631,7 +1631,7 @@ function Telegram-Autorizar([string]$nome) {
   if ($lin.Count) { $linhas += ,$lin }
   $kb = @{ inline_keyboard = $linhas }
   $base = $script:Cfg.tgMensagem; if (-not $base) { $base = 'Pedido de acesso ao EasyScan' }
-  $txt = "EasyScan - pedido de acesso`nNome: $nome`nPC: $env:COMPUTERNAME`n$base`nQuanto tempo autoriza?"
+  $txt = "EasyScan - PEDIDO DE SUBSCRICAO ANUAL (30 EUR)`nNome: $nome`nPC: $env:COMPUTERNAME`n$base`nQuanto tempo autoriza?"
   $msg = Telegram-Api 'sendMessage' @{ chat_id = $script:Cfg.tgChat; text = $txt; reply_markup = $kb }
   if (-not $msg.ok) { throw 'Nao consegui enviar o pedido.' }
   $msgId = $msg.result.message_id
@@ -1653,20 +1653,27 @@ function Telegram-Autorizar([string]$nome) {
   }
   throw 'Sem resposta (passaram 5 minutos).'
 }
-# janela onde a pessoa escreve o nome para pedir acesso
+# janela de subscricao: fim da avaliacao -> a pessoa escreve o nome e pede a subscricao anual (30 EUR)
 function Pedir-Nome {
-  $f = New-Object EasyForm; $f.Titulo = 'PEDIR ACESSO'; $f.ClientSize = New-Object Drawing.Size 380, 210
+  $f = New-Object EasyForm; $f.Titulo = 'SUBSCREVER EASYSCAN'; $f.ClientSize = New-Object Drawing.Size 400, 300
   $lg = New-Object EasyLogo; $lg.Size = New-Object Drawing.Size 60, 58; $lg.Location = New-Object Drawing.Point 20, 50; $f.Controls.Add($lg)
-  $l = New-Object Windows.Forms.Label; $l.Text = 'Escreva o seu nome para pedir acesso:'; $l.AutoSize = $true
-  $l.Font = New-Object Drawing.Font 'Segoe UI', 9.5; $l.Location = New-Object Drawing.Point 96, 60
+  $t1 = New-Object Windows.Forms.Label; $t1.Text = 'Terminou o periodo de avaliacao.'; $t1.AutoSize = $true
+  $t1.Font = New-Object Drawing.Font 'Segoe UI', 10, ([Drawing.FontStyle]::Bold); $t1.Location = New-Object Drawing.Point 96, 52
+  $t2 = New-Object Windows.Forms.Label; $t2.Text = 'Para continuar a usar o EasyScan, subscreva a licenca anual.'; $t2.Size = New-Object Drawing.Size 286, 36
+  $t2.Font = New-Object Drawing.Font 'Segoe UI', 9; $t2.Location = New-Object Drawing.Point 96, 74
+  $pr = New-Object Windows.Forms.Label; $pr.Text = 'Subscricao anual:  30 EUR'; $pr.AutoSize = $false; $pr.TextAlign = 'MiddleCenter'
+  $pr.Font = New-Object Drawing.Font 'Segoe UI', 12, ([Drawing.FontStyle]::Bold); $pr.BackColor = [Drawing.Color]::Black; $pr.ForeColor = [ES]::Amarelo
+  $pr.Size = New-Object Drawing.Size 360, 36; $pr.Location = New-Object Drawing.Point 20, 120
+  $l = New-Object Windows.Forms.Label; $l.Text = 'Escreva o seu nome para subscrever:'; $l.AutoSize = $true
+  $l.Font = New-Object Drawing.Font 'Segoe UI', 9.5; $l.Location = New-Object Drawing.Point 20, 170
   $tb = New-Object Windows.Forms.TextBox; $tb.Text = $script:Cfg.tgNome; $tb.Font = New-Object Drawing.Font 'Segoe UI', 12
-  $tb.Location = New-Object Drawing.Point 96, 90; $tb.Width = 260
+  $tb.Location = New-Object Drawing.Point 20, 192; $tb.Width = 360
   $script:NomeVal = $null
-  $ok = New-Object EasyButton; $ok.Text = 'PEDIR'; $ok.SetDestaque($true); $ok.Size = New-Object Drawing.Size 170, 40; $ok.Location = New-Object Drawing.Point 20, 150
-  $cx = New-Object EasyButton; $cx.Text = 'SAIR'; $cx.Size = New-Object Drawing.Size 170, 40; $cx.Location = New-Object Drawing.Point 198, 150
+  $ok = New-Object EasyButton; $ok.Text = 'SUBSCREVER'; $ok.SetDestaque($true); $ok.Size = New-Object Drawing.Size 176, 40; $ok.Location = New-Object Drawing.Point 20, 240
+  $cx = New-Object EasyButton; $cx.Text = 'SAIR'; $cx.Size = New-Object Drawing.Size 176, 40; $cx.Location = New-Object Drawing.Point 204, 240
   $ok.Add_Click({ if ($tb.Text.Trim()) { $script:NomeVal = $tb.Text.Trim(); $f.Close() } })
   $cx.Add_Click({ $script:NomeVal = $null; $f.Close() })
-  $f.Controls.AddRange(@($l, $tb, $ok, $cx)); $tb.Select()
+  $f.Controls.AddRange(@($t1, $t2, $pr, $l, $tb, $ok, $cx)); $tb.Select()
   [void]$f.ShowDialog()
   return $script:NomeVal
 }
@@ -1685,7 +1692,7 @@ function Portao-Telegram {
       $script:Cfg.tgNome = $nome; Gravar-Config
       $av = New-Object EasyAviso 'Autorizado', ''; [void]$av.ShowDialog(); $av.Dispose(); return $true
     }
-    [void][EasyBox]::Show('Pedido recusado.', 'EasyScan', 'OK', 'Information'); return $false
+    [void][EasyBox]::Show('A subscricao ainda nao foi confirmada. Assim que o pagamento for confirmado, volte a carregar em MELHORAR.', 'EasyScan', 'OK', 'Information'); return $false
   } catch {
     [void][EasyBox]::Show("Nao foi possivel pedir autorizacao:`n$($_.Exception.Message)", 'EasyScan', 'OK', 'Warning'); return $false
   }
