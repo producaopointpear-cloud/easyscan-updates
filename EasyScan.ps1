@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '2.8'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '2.9'   # numero da versao (para a atualizacao automatica)
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288 } catch { }
@@ -182,28 +182,50 @@ public class EasyDrop : Control {
 }
 
 // Barra de progresso cinzento claro com enchimento amarelo
+public class EasyCaixa : Panel {
+  public EasyCaixa() { BackColor = Color.White; DoubleBuffered = true; }
+  protected override void OnResize(EventArgs e) {
+    base.OnResize(e);
+    using (var p = ES.Round(new RectangleF(0, 0, Width, Height), 14)) Region = new Region(p);
+  }
+}
+
 public class EasyProgress : Control {
-  int v; System.Windows.Forms.Timer tmr; int fase; bool pulsar;
-  public int Value { get { return v; } set { v = Math.Max(0, Math.Min(100, value)); pulsar = false; Invalidate(); } }
+  int v; System.Windows.Forms.Timer tmr; int fase; bool pulsar, ativo; int anim;
+  public int Value { get { return v; } set { v = Math.Max(0, Math.Min(100, value)); if (v > 0) pulsar = false; Invalidate(); } }
   public EasyProgress() {
     SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer |
              ControlStyles.SupportsTransparentBackColor | ControlStyles.ResizeRedraw, true);
     BackColor = Color.Transparent; Height = 12;
   }
   public void Iniciar() {
-    pulsar = true; fase = 0;
-    if (tmr == null) { tmr = new System.Windows.Forms.Timer(); tmr.Interval = 180; tmr.Tick += delegate { if (fase < 96) { fase += Math.Max(1, (96 - fase) / 16); } Invalidate(); }; }
+    pulsar = true; ativo = true; fase = 0; anim = 0;
+    if (tmr == null) { tmr = new System.Windows.Forms.Timer(); tmr.Interval = 40; tmr.Tick += delegate { anim = (anim + 2) % 1000000; if (pulsar && fase < 960) { fase += Math.Max(1, (960 - fase) / 120); } Invalidate(); }; }
     tmr.Start();
   }
-  public void Parar() { pulsar = false; if (tmr != null) tmr.Stop(); Invalidate(); }
+  public void Parar() { pulsar = false; ativo = false; if (tmr != null) tmr.Stop(); Invalidate(); }
   protected override void OnPaint(PaintEventArgs e) {
     var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
     var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f); float rad = (Height - 1.5f) / 2;
     using (var fb = new SolidBrush(Color.FromArgb(217, 217, 217))) using (var p = ES.Round(r, rad)) g.FillPath(fb, p);
-    int nivel = pulsar ? fase : v;
+    float nivel = pulsar ? fase / 10f : v;
     if (nivel > 0) {
       float w = Math.Max(Height, (Width - 5) * nivel / 100f);
-      using (var b = new SolidBrush(ES.Amarelo)) using (var p = ES.Round(new RectangleF(2.5f, 2.5f, w, Height - 5.5f), (Height - 5.5f) / 2)) g.FillPath(b, p);
+      var rr = new RectangleF(2.5f, 2.5f, w, Height - 5.5f);
+      using (var b = new SolidBrush(ES.Amarelo)) using (var p = ES.Round(rr, (Height - 5.5f) / 2)) {
+        g.FillPath(b, p);
+        if (ativo) {   // riscas a andar por dentro do nivel: mostra que esta a trabalhar
+          var st = g.Save(); g.SetClip(p);
+          using (var sb = new SolidBrush(Color.FromArgb(90, 255, 255, 255))) {
+            float passo = 16f, off = anim % passo;
+            for (float x = -Height - passo + off; x < w + Height; x += passo) {
+              var pts = new PointF[] { new PointF(x, Height), new PointF(x + 7, Height), new PointF(x + 7 + Height, 0), new PointF(x + Height, 0) };
+              g.FillPolygon(sb, pts);
+            }
+          }
+          g.Restore(st);
+        }
+      }
     }
   }
 }
@@ -1286,25 +1308,25 @@ function Mostrar-Comparacao([string]$orig, $resultados, [string]$pre, [string]$n
 
   $fB = New-Object Drawing.Font 'Segoe UI', 10, ([Drawing.FontStyle]::Bold)
   $xb = [int](($W - (170 + 110 + 100 + 170 + 3 * 12)) / 2); $yb = $y0 + 114
-  $bG = New-Object EasyButton; $bG.SetEstilo(2); $bG.Text = 'Gravar TIFF'; $bG.Font = $fB; $bG.Size = New-Object Drawing.Size 170, 44; $bG.Location = New-Object Drawing.Point $xb, $yb
-  $bS = New-Object EasyButton; $bS.SetEstilo(2); $bS.Text = 'Saltar'; $bS.Font = $fB; $bS.Size = New-Object Drawing.Size 110, 44; $bS.Location = New-Object Drawing.Point ($xb + 182), $yb
-  $bP = New-Object EasyButton; $bP.SetEstilo(2); $bP.Text = 'Parar'; $bP.Font = $fB; $bP.Size = New-Object Drawing.Size 100, 44; $bP.Location = New-Object Drawing.Point ($xb + 304), $yb
-  $bT = New-Object EasyButton; $bT.SetEstilo(2); $bT.Text = 'Este em todas'; $bT.Font = $fB; $bT.Size = New-Object Drawing.Size 170, 44; $bT.Location = New-Object Drawing.Point ($xb + 416), $yb
+  $bG = New-Object EasyButton; $bG.SetEstilo(2); $bG.Text = 'Gravar TIFF'; $bG.Font = $fB; $bG.Size = New-Object Drawing.Size 170, 44; $bG.Location = New-Object Drawing.Point ($xb + 416), $yb
+  $bS = New-Object EasyButton; $bS.SetEstilo(2); $bS.Text = 'Saltar'; $bS.Font = $fB; $bS.Size = New-Object Drawing.Size 110, 44; $bS.Location = New-Object Drawing.Point ($xb + 112), $yb
+  $bP = New-Object EasyButton; $bP.SetEstilo(2); $bP.Text = 'Parar'; $bP.Font = $fB; $bP.Size = New-Object Drawing.Size 100, 44; $bP.Location = New-Object Drawing.Point $xb, $yb
+  $bT = New-Object EasyButton; $bT.SetEstilo(2); $bT.Text = 'Este em todas'; $bT.Font = $fB; $bT.Size = New-Object Drawing.Size 170, 44; $bT.Location = New-Object Drawing.Point ($xb + 234), $yb
   $bG.Add_Click({ Cmp-Fechar 'gravar' }); $bS.Add_Click({ Cmp-Fechar 'saltar' }); $bP.Add_Click({ Cmp-Fechar 'parar' })
   $bT.Add_Click({ $script:Cmp.chk.Checked = $true; Cmp-Fechar 'gravar' })
 
   # caixa 'Qualidade de saida' (direita) e atalhos (esquerda)
-  $qb = New-Object Windows.Forms.Panel; $qb.BackColor = [Drawing.Color]::White; $qb.BorderStyle = 'FixedSingle'
-  $qb.Size = New-Object Drawing.Size 250, 92; $qb.Location = New-Object Drawing.Point ($W - 16 - 250), ($y0 + 60)
+  $qb = New-Object EasyCaixa
+  $qb.Size = New-Object Drawing.Size 250, 92; $qb.Location = New-Object Drawing.Point ([Math]::Min($W - 16 - 250, $xb + 586 + 30)), ($y0 + 60)
   $qt = New-Object Windows.Forms.Label; $qt.Text = 'Qualidade de saida'; $qt.AutoSize = $false; $qt.TextAlign = 'MiddleCenter'
-  $qt.Font = New-Object Drawing.Font 'Segoe UI', 9, ([Drawing.FontStyle]::Bold); $qt.BackColor = [Drawing.Color]::FromArgb(220, 220, 220)
-  $qt.Size = New-Object Drawing.Size 140, 20; $qt.Location = New-Object Drawing.Point 54, 6
+  $qt.Font = New-Object Drawing.Font 'Segoe UI', 9, ([Drawing.FontStyle]::Bold); $qt.BackColor = [Drawing.Color]::White
+  $qt.Size = New-Object Drawing.Size 246, 20; $qt.Location = New-Object Drawing.Point 2, 8
   $info = New-Object Windows.Forms.Label; $info.AutoSize = $false; $info.TextAlign = 'MiddleCenter'; $info.Font = New-Object Drawing.Font 'Segoe UI', 9, ([Drawing.FontStyle]::Bold)
   $info.Size = New-Object Drawing.Size 244, 58; $info.Location = New-Object Drawing.Point 2, 30; $C.info = $info
   $qb.Controls.AddRange(@($qt, $info))
   $dica = New-Object Windows.Forms.Label; $dica.AutoSize = $true; $dica.ForeColor = [Drawing.Color]::FromArgb(90, 90, 90)
   $dica.Text = "Roda = zoom`nArrastar = mover`nDuplo clique = 100%`n1-7 = modo`nEnter = gravar"
-  $dica.Location = New-Object Drawing.Point 16, ($y0 + 64); $dica.Font = New-Object Drawing.Font 'Segoe UI', 8
+  $dica.Location = New-Object Drawing.Point ([Math]::Max(16, $xb - 30 - [Windows.Forms.TextRenderer]::MeasureText('Duplo clique = 100%', (New-Object Drawing.Font 'Segoe UI', 8)).Width)), ($y0 + 64); $dica.Font = New-Object Drawing.Font 'Segoe UI', 8
 
   # barra 'a gerar' numa faixa propria por baixo da imagem (NAO tapa a imagem; aparece so ao gerar)
   $cbar = New-Object EasyProgress; $cbar.Height = 16; $cbar.Width = $W - 28
