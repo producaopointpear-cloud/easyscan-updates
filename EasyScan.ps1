@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '3.7'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '3.8'   # numero da versao (para a atualizacao automatica)
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288 } catch { }
@@ -1695,12 +1695,16 @@ function Iniciar {
   }
 }
 
+# 'Colocar os TIFF no CorelDRAW' so faz sentido (e so fica ativo) quando ha um .cdr na lista
+function Tem-Cdr { return (@($script:Fila | Where-Object { ([string]$_).ToLower().EndsWith('.cdr') }).Count -gt 0) }
+function Ver-Corel { try { $chkCorel.Enabled = (-not $script:Ocupado) -and (Tem-Cdr) } catch { } }
 function Juntar-Ficheiros([string[]]$lista) {
   foreach ($f in $lista) {
     if ($f -and ($f.ToLower().EndsWith('.cdr') -or (E-Imagem $f)) -and (Test-Path -LiteralPath $f) -and -not $script:Fila.Contains($f)) { [void]$script:Fila.Add($f) }
   }
   if ($script:Fila.Count -eq 1) { $drop.Textos([IO.Path]::GetFileName($script:Fila[0]), 'pronto - carregue em MELHORAR') }
   elseif ($script:Fila.Count -gt 1) { $drop.Textos("$($script:Fila.Count) ficheiros", 'prontos - carregue em MELHORAR') }
+  Ver-Corel
 }
 
 function Definicoes-Simples {
@@ -1942,11 +1946,12 @@ function Escolher-Formato([string]$f) {
 function Bloquear-Opcoes([bool]$sim) {
   foreach ($b in $script:MotorBtns.Values) { $b.Enabled = -not $sim }
   foreach ($b in $script:FmtBtns.Values) { $b.Enabled = -not $sim }
-  $btnCmp.Enabled = -not $sim; $btnAut.Enabled = -not $sim; $chkPreview.Enabled = -not $sim; $chkYce.Enabled = (-not $sim) -and $chkPreview.Checked; $chkTexto.Enabled = -not $sim; $chkCorel.Enabled = -not $sim
+  $btnCmp.Enabled = -not $sim; $btnAut.Enabled = -not $sim; $chkPreview.Enabled = -not $sim; $chkYce.Enabled = (-not $sim) -and $chkPreview.Checked; $chkTexto.Enabled = -not $sim; $chkCorel.Enabled = (-not $sim) -and (Tem-Cdr)
 }
 Escolher-Motor $script:Cfg.motor
 Escolher-Formato $script:Cfg.formato
 Modo-Cmp $chkPreview.Checked
+Ver-Corel
 
 $drop.Add_DragEnter({ param($s, $e)
   if (-not $script:Ocupado -and $e.Data.GetDataPresent([Windows.Forms.DataFormats]::FileDrop)) { $e.Effect = 'Copy'; $drop.SetQuente($true) } else { $e.Effect = 'None' } })
