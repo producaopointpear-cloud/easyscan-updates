@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '4.2'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '4.3'   # numero da versao (para a atualizacao automatica)
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288 } catch { }
@@ -367,9 +367,9 @@ public class EasyLogo : Control {
             m.Translate(sh2, sh2); using (var c = (GraphicsPath)pe.Clone()) { c.Transform(m); g.FillPath(sh, c); } } }
         using (var yb = new SolidBrush(ES.Amarelo)) g.FillPath(yb, pe); return;
       }
-      ps.AddString(sub, fs, (int)FontStyle.Regular, be.Height * 1.1f, PointF.Empty, sf);
+      ps.AddString(sub, fs, (int)FontStyle.Regular, be.Height * 1.35f, PointF.Empty, sf);
       var bs = ps.GetBounds();
-      float gap = be.Height * 0.26f, total = be.Height + gap + bs.Height;
+      float gap = be.Height * 0.22f, total = be.Height + gap + bs.Height;
       float top = r.Y + (r.Height - total) / 2f, ex = r.X + (r.Width - be.Width) / 2f;
       using (var m = new Matrix()) { m.Translate(ex - be.X, top - be.Y); pe.Transform(m); }
       using (var m = new Matrix()) { m.Translate(ex + be.Width - bs.Width - bs.X, top + be.Height + gap - bs.Y); ps.Transform(m); }
@@ -1731,6 +1731,14 @@ function Escala([int]$lado, [bool]$youcam) {
 }
 function Tamanho-Png([string]$pt) { $i = [Drawing.Image]::FromFile($pt); try { return @([int]$i.Width, [int]$i.Height) } finally { $i.Dispose() } }
 function Redim-Png([string]$src, [string]$dst, [int]$long) {
+  try { Redim-Png1 $src $dst $long }
+  catch {
+    [GC]::Collect(); [GC]::WaitForPendingFinalizers(); Start-Sleep -Milliseconds 400
+    if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Force -ErrorAction SilentlyContinue }
+    Redim-Png1 $src $dst $long
+  }
+}
+function Redim-Png1([string]$src, [string]$dst, [int]$long) {
   $img = [Drawing.Image]::FromFile($src)
   try {
     $fac = [double]$long / [Math]::Max($img.Width, $img.Height)
@@ -2038,6 +2046,7 @@ function Correr-Motor([string]$k, [string]$png, [string]$tipo, [int]$w, [int]$h,
       $script:MotorIaMau = $true   # esta placa nao aguenta a IA: as proximas vao direto ao NITIDO
       # placa grafica nao aguenta o modo IA, saiu a preto ou demorou demais: usar NITIDO, sem IA
       Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
+      $out = Join-Path $tmp ('r_{0}_nitido_auto.png' -f $nn)
       Redim-Png $png $out $finalLong
       $como = 'NITIDO (auto)'
     }
@@ -2440,6 +2449,7 @@ function Juntar-Ficheiros([string[]]$lista) {
   if ($script:Fila.Count -eq 1) { $drop.Textos([IO.Path]::GetFileName($script:Fila[0]), 'pronto - carregue em MELHORAR') }
   elseif ($script:Fila.Count -gt 1) { $drop.Textos("$($script:Fila.Count) ficheiros", 'prontos - carregue em MELHORAR') }
   Ver-Corel
+  try { if (@($lista | Where-Object { ([string]$_).ToLower().EndsWith('.ai') }).Count -gt 0 -and (Tem-Illustrator)) { $chkCorel.Checked = $true } } catch { }
 }
 
 function Definicoes-Simples {
@@ -2714,9 +2724,9 @@ $form.Add_FormClosing({ param($s, $e)
 $IcoFile = Join-Path $Aqui 'EasyScan.ico'
 try {
   $marca = Join-Path $Aqui 'EasyScan.icover'
-  if (-not (Test-Path -LiteralPath $IcoFile) -or -not (Test-Path -LiteralPath $marca) -or (Get-Content -LiteralPath $marca -ErrorAction SilentlyContinue) -ne 'v6') {
+  if (-not (Test-Path -LiteralPath $IcoFile) -or -not (Test-Path -LiteralPath $marca) -or (Get-Content -LiteralPath $marca -ErrorAction SilentlyContinue) -ne 'v7') {
     try { if (Test-Path -LiteralPath $IcoFile) { (Get-Item -LiteralPath $IcoFile -Force).Attributes = 'Normal'; Remove-Item -LiteralPath $IcoFile -Force } } catch { }
-    [EasyLogo]::GravarIcone($IcoFile, 'Scan'); Set-Content -LiteralPath $marca -Value 'v6'
+    [EasyLogo]::GravarIcone($IcoFile, 'Scan'); Set-Content -LiteralPath $marca -Value 'v7'
     (Get-Item -LiteralPath $marca -Force).Attributes = 'Hidden, Archive'
   }
   $form.Icon = New-Object Drawing.Icon $IcoFile
