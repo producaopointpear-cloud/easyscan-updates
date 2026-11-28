@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '3.3'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '3.4'   # numero da versao (para a atualizacao automatica)
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288 } catch { }
@@ -733,6 +733,39 @@ function Es-Admin {
   $script:EsAdminCache = $r
   return $r
 }
+
+# ============================ INSTALACAO (pasta de programas, fora do Ambiente de trabalho) ============================
+# Nos clientes, se o EasyScan estiver a correr de outra pasta (Ambiente de trabalho, Transferencias...),
+# copia-se para %LOCALAPPDATA%\Programs\EasyScan, abre de la e a pasta antiga vai para a Reciclagem.
+# (C:\Program Files obrigaria a pedir senha de administrador em cada atualizacao automatica.)
+$EsInstDir = Join-Path $env:LOCALAPPDATA 'Programs\EasyScan'
+if (-not (Es-Admin)) {
+  try {
+    $aquiN = [IO.Path]::GetFullPath($Aqui).TrimEnd('\'); $instN = [IO.Path]::GetFullPath($EsInstDir).TrimEnd('\')
+    if ($aquiN -ne $instN) {
+      New-Item -ItemType Directory -Force $EsInstDir | Out-Null
+      $fora = @('Claude outputs', 'desktop.ini', 'EasyScan.lnk')
+      Get-ChildItem -LiteralPath $Aqui -Force | Where-Object { ($fora -notcontains $_.Name) -and ($_.Name -notlike '*.zip') } |
+        ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $EsInstDir -Recurse -Force }
+      [IO.File]::WriteAllText((Join-Path $EsInstDir 'instalado_de.txt'), $aquiN)
+      $a = '"' + (Join-Path $EsInstDir 'EasyScan.vbs') + '"'; foreach ($f in @($Ficheiros)) { if ($f) { $a += ' "' + $f + '"' } }
+      Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList $a
+      [Environment]::Exit(0)
+    }
+    # ja instalado: a pasta antiga (se era no Ambiente de trabalho, Documentos ou Transferencias) vai para a Reciclagem
+    $marcaInst = Join-Path $EsInstDir 'instalado_de.txt'
+    if (Test-Path -LiteralPath $marcaInst) {
+      $velha = ([IO.File]::ReadAllText($marcaInst)).Trim(); Remove-Item -LiteralPath $marcaInst -Force -ErrorAction SilentlyContinue
+      $sitios = @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('MyDocuments'), (Join-Path $env:USERPROFILE 'Downloads'))
+      $podeIr = $false; foreach ($b in $sitios) { if ($b -and $velha.StartsWith($b.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { $podeIr = $true } }
+      if ($podeIr -and (Test-Path -LiteralPath (Join-Path $velha 'EasyScan.ps1'))) {
+        Add-Type -AssemblyName Microsoft.VisualBasic
+        try { $di = Get-Item -LiteralPath $velha -Force; $di.Attributes = $di.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly) } catch { }
+        [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($velha, 'OnlyErrorDialogs', 'SendToRecycleBin')
+      }
+    }
+  } catch { try { Log-Update "instalacao: $($_.Exception.Message)" } catch { } }
+}
 function Es-ValidadeOk {
   $val = Join-Path $CfgDir 'validade.dat'
   try { if (Test-Path -LiteralPath $val) { $t = [DateTime]::Parse((Get-Content -Raw -LiteralPath $val), $null, [Globalization.DateTimeStyles]::RoundtripKind); return ((Get-Date) -lt $t) } } catch { }
@@ -865,14 +898,14 @@ function Telegram-DescobrirChat {
   if ($ult.callback_query) { return "$($ult.callback_query.message.chat.id)" }
   return ''
 }
-$script:TgDur = @(@{ t = '1 dia'; d = 1 }, @{ t = '1 semana'; d = 7 }, @{ t = '1 mes'; d = 30 }, @{ t = '6 meses'; d = 180 }, @{ t = '1 ano'; d = 365 }, @{ t = 'Nao'; d = 0 })
+$script:TgDur = @(@{ t = '1 dia'; d = 1 }, @{ t = '1 semana'; d = 7 }, @{ t = '1 mes'; d = 30 }, @{ t = '6 meses'; d = 180 }, @{ t = '1 ano'; d = 365 }, @{ t = 'Sempre'; d = 36500 }, @{ t = 'Nao'; d = 0 })
 function TgDurTexto([int]$d) { foreach ($x in $script:TgDur) { if ($x.d -eq $d) { return $x.t } }; return "$d dias" }
 function Telegram-Autorizar([string]$nome) {
   if (-not $script:Cfg.tgChat) { throw 'Falta o destino dos avisos nas DEFINICOES.' }
-  $row1 = @(); $row2 = @()
-  for ($j = 0; $j -lt 3; $j++) { $row1 += @{ text = $script:TgDur[$j].t; callback_data = "$($script:TgDur[$j].d)" } }
-  for ($j = 3; $j -lt 6; $j++) { $row2 += @{ text = $script:TgDur[$j].t; callback_data = "$($script:TgDur[$j].d)" } }
-  $kb = @{ inline_keyboard = @($row1, $row2) }
+  $linhas = @(); $lin = @()
+  foreach ($x in $script:TgDur) { $lin += @{ text = $x.t; callback_data = "$($x.d)" }; if ($lin.Count -eq 3) { $linhas += ,$lin; $lin = @() } }
+  if ($lin.Count) { $linhas += ,$lin }
+  $kb = @{ inline_keyboard = $linhas }
   $base = $script:Cfg.tgMensagem; if (-not $base) { $base = 'Pedido de acesso ao EasyScan' }
   $txt = "EasyScan - pedido de acesso`nNome: $nome`nPC: $env:COMPUTERNAME`n$base`nQuanto tempo autoriza?"
   $msg = Telegram-Api 'sendMessage' @{ chat_id = $script:Cfg.tgChat; text = $txt; reply_markup = $kb }
@@ -1830,7 +1863,7 @@ $btnCmp.Add_Click({ Modo-Cmp $true }); $btnAut.Add_Click({ Modo-Cmp $false })
 $form.Controls.AddRange(@($btnCmp, $btnAut))
 $chkYce = New-Object Windows.Forms.CheckBox; $chkYce.Text = 'Incluir tambem o ZENIT na comparacao'; $chkYce.AutoSize = $true
 $chkYce.Location = New-Object Drawing.Point ($M + 2), (404 + $dy); $chkYce.BackColor = [Drawing.Color]::Transparent; $chkYce.Checked = ($script:Cfg.youcamCmp -eq 'True')
-if (-not $script:MostrarZenit) { $chkYce.Checked = $false; $chkYce.Visible = $false }
+if ((-not $script:MostrarZenit) -or (-not (Es-Admin))) { $chkYce.Checked = $false; $chkYce.Visible = $false }
 $chkTexto = New-Object Windows.Forms.CheckBox; $chkTexto.Text = 'Tratar todas as imagens como texto'; $chkTexto.AutoSize = $true
 $chkTexto.Location = New-Object Drawing.Point ($M + 2), (426 + $dy); $chkTexto.BackColor = [Drawing.Color]::Transparent
 $chkCorel = New-Object Windows.Forms.CheckBox; $chkCorel.Text = 'Colocar os TIFF no CorelDRAW (pagina 2)'; $chkCorel.AutoSize = $true
@@ -1947,7 +1980,7 @@ try {
   # esconde o EasyScan.exe (ja nao e preciso; arranca-se pelo wscript) para ninguem lhe clicar
   try { $ex = Join-Path $Aqui 'EasyScan.exe'; if (Test-Path -LiteralPath $ex) { (Get-Item -LiteralPath $ex -Force).Attributes = 'Hidden, Archive' } } catch { }
   # cria o atalho com o logotipo no Ambiente de trabalho E dentro da pasta (clica-se este, nao o .bat)
-  foreach ($dir in @(([Environment]::GetFolderPath('Desktop')), $Aqui)) {
+  foreach ($dir in @(([Environment]::GetFolderPath('Desktop')), ([Environment]::GetFolderPath('Programs')), $Aqui)) {
     $lnk = Join-Path $dir 'EasyScan.lnk'
     $atalho = $sh.CreateShortcut($lnk)
     if (-not (Test-Path -LiteralPath $lnk) -or $atalho.TargetPath -ne $alvo -or $atalho.Arguments -ne $args) {
