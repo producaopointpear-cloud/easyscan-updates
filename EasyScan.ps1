@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '3.8'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '4.0'   # numero da versao (para a atualizacao automatica)
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288 } catch { }
@@ -1404,7 +1404,7 @@ function Cmp-Fechar([string]$acao) {
 function Mostrar-Comparacao([string]$orig, $resultados, [string]$pre, [string]$nome, [string]$tag, [string]$tipo, $lista, [int]$w, [int]$h, [string]$tmp, [string]$nn, $gerados) {
   $script:Cmp = @{ acao = 'saltar'; modelo = $pre; nome = $nome; todas = $false; imgs = @{}; btns = [ordered]@{}; res = $resultados; png = $orig; tipo = $tipo; w = $w; h = $h; tmp = $tmp; nn = $nn; gerados = $gerados; fw = 1; fh = 1; gerando = $false }
   $C = $script:Cmp
-  $frm = New-Object EasyForm; $C.form = $frm; $frm.PodeMin = $true
+  $frm = New-Object EasyForm; $C.form = $frm; $frm.PodeMin = $true; $frm.BackColor = [Drawing.Color]::FromArgb(216, 216, 216)
   $frm.Titulo = "COMPARAR   -   $nome   (${w}x${h})"; $frm.Text = 'EasyScan - comparar'
   $wa = [Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position).WorkingArea
   $W = [Math]::Max(900, [Math]::Min(1500, $wa.Width - 60)); $H = [Math]::Max(640, [Math]::Min(980, $wa.Height - 60))
@@ -1455,11 +1455,11 @@ function Mostrar-Comparacao([string]$orig, $resultados, [string]$pre, [string]$n
   $chk = New-Object Windows.Forms.CheckBox; $chk.Visible = $false; $C.chk = $chk
 
   $fB = New-Object Drawing.Font 'Segoe UI', 10, ([Drawing.FontStyle]::Bold)
-  $xb = [int](($W - (170 + 110 + 100 + 170 + 3 * 20)) / 2); $yb = $y0 + 114
-  $bG = New-Object EasyButton; $bG.SetEstilo(2); $bG.Text = 'Gravar TIFF'; $bG.Font = $fB; $bG.Size = New-Object Drawing.Size 170, 44; $bG.Location = New-Object Drawing.Point ($xb + 440), $yb
-  $bS = New-Object EasyButton; $bS.SetEstilo(2); $bS.Text = 'Saltar'; $bS.Font = $fB; $bS.Size = New-Object Drawing.Size 110, 44; $bS.Location = New-Object Drawing.Point ($xb + 120), $yb
-  $bP = New-Object EasyButton; $bP.SetEstilo(2); $bP.Text = 'Parar'; $bP.Font = $fB; $bP.Size = New-Object Drawing.Size 100, 44; $bP.Location = New-Object Drawing.Point $xb, $yb
-  $bT = New-Object EasyButton; $bT.SetEstilo(2); $bT.Text = 'Este em todas'; $bT.Font = $fB; $bT.Size = New-Object Drawing.Size 170, 44; $bT.Location = New-Object Drawing.Point ($xb + 250), $yb
+  $xb = [int](($W - (4 * 80 + 3 * 16)) / 2); $yb = $y0 + 128; $fB = New-Object Drawing.Font 'Segoe UI', 9, ([Drawing.FontStyle]::Bold)
+  $bP = New-Object EasyButton; $bP.SetEstilo(2); $bP.Text = 'Parar'; $bP.Font = $fB; $bP.Size = New-Object Drawing.Size 80, 30; $bP.Location = New-Object Drawing.Point $xb, $yb
+  $bS = New-Object EasyButton; $bS.SetEstilo(2); $bS.Text = 'Saltar'; $bS.Font = $fB; $bS.Size = New-Object Drawing.Size 80, 30; $bS.Location = New-Object Drawing.Point ($xb + 96), $yb
+  $bT = New-Object EasyButton; $bT.SetEstilo(2); $bT.Text = 'Todas'; $bT.Font = $fB; $bT.Size = New-Object Drawing.Size 80, 30; $bT.Location = New-Object Drawing.Point ($xb + 192), $yb
+  $bG = New-Object EasyButton; $bG.SetEstilo(2); $bG.Text = 'TIFF'; $bG.Font = $fB; $bG.Size = New-Object Drawing.Size 80, 30; $bG.Location = New-Object Drawing.Point ($xb + 288), $yb
   $bG.Add_Click({ Cmp-Fechar 'gravar' }); $bS.Add_Click({ Cmp-Fechar 'saltar' }); $bP.Add_Click({ Cmp-Fechar 'parar' })
   $bT.Add_Click({ $script:Cmp.chk.Checked = $true; Cmp-Fechar 'gravar' })
 
