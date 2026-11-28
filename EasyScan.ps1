@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '2.5'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '2.6'   # numero da versao (para a atualizacao automatica)
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288 } catch { }
@@ -1172,9 +1172,8 @@ function Escolher-Pre([string]$motor, [string]$tipo, $resultados) {
 function Cmp-Gerar([string]$k) {
   $C = $script:Cmp
   if ($C.imgs.ContainsKey($k)) { return $true }
-  $C.info.Text = "A gerar $(Rotulo $k)... aguarde (pode carregar em PARAR)"
-  $C.msg.Text = "A gerar $(Rotulo $k)...`r`naguarde - pode carregar em PARAR"
-  $C.busy.Visible = $true; $C.busy.BringToFront(); $C.bar.Iniciar(); [Windows.Forms.Application]::DoEvents()
+  $C.info.Text = "A gerar $(Rotulo $k)...  aguarde - podes carregar em PARAR"
+  $C.bar.Visible = $true; $C.bar.Iniciar(); [Windows.Forms.Application]::DoEvents()
   foreach ($bb in $C.btns.Values) { $bb.Enabled = $false }
   $C.gerando = $true
   try {
@@ -1188,7 +1187,7 @@ function Cmp-Gerar([string]$k) {
     $C.info.Text = "$(Rotulo $k) nao deu: $($_.Exception.Message)"; return $false
   } finally {
     $C.gerando = $false
-    $C.bar.Parar(); $C.busy.Visible = $false
+    $C.bar.Parar(); $C.bar.Visible = $false
     foreach ($bb in $C.btns.Values) { $bb.Enabled = $true }
     if ($script:Parar) { try { $C.form.Close() } catch { } }
   }
@@ -1223,7 +1222,7 @@ function Mostrar-Comparacao([string]$orig, $resultados, [string]$pre, [string]$n
   $frm.ClientSize = New-Object Drawing.Size $W, $H; $frm.KeyPreview = $true
 
   $ba = New-Object BeforeAfter; $C.ba = $ba
-  $ba.Location = New-Object Drawing.Point 14, 46; $ba.Size = New-Object Drawing.Size ($W - 28), ($H - 46 - 182)
+  $ba.Location = New-Object Drawing.Point 14, 46; $ba.Size = New-Object Drawing.Size ($W - 28), ($H - 46 - 182 - 28)
   $C.imgs['original'] = [ES]::Load($orig)
   $fw = 1; $fh = 1
   foreach ($k in @($resultados.Keys)) {
@@ -1277,19 +1276,11 @@ function Mostrar-Comparacao([string]$orig, $resultados, [string]$pre, [string]$n
   $dica.Text = 'Roda = zoom  |  arrastar = mover  |  duplo clique = 100%  |  1-5 = modo  |  Enter = gravar'
   $dica.Location = New-Object Drawing.Point 16, ($y0 + 148); $dica.Font = New-Object Drawing.Font 'Segoe UI', 8
 
-  # caixa 'a gerar' sobre a imagem, com mensagem e barra preta com o amarelo a subir
-  $busy = New-Object Windows.Forms.Panel
-  $busy.Size = New-Object Drawing.Size 480, 96
-  $busy.Location = New-Object Drawing.Point ([int](($W - 480) / 2)), ([int]((46 + ($H - 46 - 182)) / 2 - 48))
-  $busy.BackColor = [Drawing.Color]::FromArgb(248, 248, 248); $busy.BorderStyle = 'FixedSingle'; $busy.Visible = $false; $C.busy = $busy
-  $msg = New-Object Windows.Forms.Label; $msg.AutoSize = $false; $msg.Size = New-Object Drawing.Size 456, 38
-  $msg.Location = New-Object Drawing.Point 12, 12; $msg.TextAlign = 'MiddleCenter'
-  $msg.Font = New-Object Drawing.Font 'Segoe UI', 11, ([Drawing.FontStyle]::Bold); $C.msg = $msg
-  $cbar = New-Object EasyProgress; $cbar.Height = 18; $cbar.Location = New-Object Drawing.Point 16, 58; $cbar.Width = 448; $C.bar = $cbar
-  $busy.Controls.AddRange(@($msg, $cbar))
+  # barra 'a gerar' numa faixa propria por baixo da imagem (NAO tapa a imagem; aparece so ao gerar)
+  $cbar = New-Object EasyProgress; $cbar.Height = 16; $cbar.Width = $W - 28
+  $cbar.Location = New-Object Drawing.Point 14, ($H - 182 - 22); $cbar.Visible = $false; $C.bar = $cbar
 
-  $frm.Controls.AddRange(@($ba, $lE, $cb, $lD, $lN, $tN, $chk, $bG, $bS, $bP, $bT, $info, $dica, $busy))
-  $busy.BringToFront()
+  $frm.Controls.AddRange(@($ba, $lE, $cb, $lD, $lN, $tN, $chk, $bG, $bS, $bP, $bT, $info, $dica, $cbar))
   $frm.Add_KeyDown({ param($s, $e)
     if ($script:Cmp.tNome.Focused) { if ($e.KeyCode -eq 'Return') { Cmp-Fechar 'gravar' }; return }
     $n = [int]$e.KeyCode - [int][Windows.Forms.Keys]::D1
