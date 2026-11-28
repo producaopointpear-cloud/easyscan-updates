@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '4.0'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '4.1'   # numero da versao (para a atualizacao automatica)
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288 } catch { }
@@ -1404,7 +1404,7 @@ function Cmp-Fechar([string]$acao) {
 function Mostrar-Comparacao([string]$orig, $resultados, [string]$pre, [string]$nome, [string]$tag, [string]$tipo, $lista, [int]$w, [int]$h, [string]$tmp, [string]$nn, $gerados) {
   $script:Cmp = @{ acao = 'saltar'; modelo = $pre; nome = $nome; todas = $false; imgs = @{}; btns = [ordered]@{}; res = $resultados; png = $orig; tipo = $tipo; w = $w; h = $h; tmp = $tmp; nn = $nn; gerados = $gerados; fw = 1; fh = 1; gerando = $false }
   $C = $script:Cmp
-  $frm = New-Object EasyForm; $C.form = $frm; $frm.PodeMin = $true; $frm.BackColor = [Drawing.Color]::FromArgb(216, 216, 216)
+  $frm = New-Object EasyForm; $C.form = $frm; $frm.PodeMin = $true; $frm.BackColor = [Drawing.Color]::FromArgb(204, 204, 204)
   $frm.Titulo = "COMPARAR   -   $nome   (${w}x${h})"; $frm.Text = 'EasyScan - comparar'
   $wa = [Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position).WorkingArea
   $W = [Math]::Max(900, [Math]::Min(1500, $wa.Width - 60)); $H = [Math]::Max(640, [Math]::Min(980, $wa.Height - 60))
