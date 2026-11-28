@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '3.4'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '3.5'   # numero da versao (para a atualizacao automatica)
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288 } catch { }
@@ -224,26 +224,31 @@ public static class EasyBox {
 public class EasyMsgForm : Form {
   MessageBoxButtons bt;
   public EasyMsgForm(string text, MessageBoxButtons b) {
+    // mesmo estilo do aviso 'Atualizado': cinzento claro, compacta, margem igual a toda a volta
     bt = b; FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.CenterScreen; ShowInTaskbar = false; TopMost = true;
-    BackColor = Color.White; DoubleBuffered = true; KeyPreview = true;
-    int W = 360; var fnt = new Font("Segoe UI", 10.5f); text = text ?? "";
-    Size ts = TextRenderer.MeasureText(text, fnt, new Size(W - 48, 2000), TextFormatFlags.WordBreak);
-    var lg = new EasyLogo(); lg.Location = new Point((W - 74) / 2 + 3, 22); Controls.Add(lg);
+    BackColor = Color.FromArgb(240, 240, 240); DoubleBuffered = true; KeyPreview = true;
+    int m = 22; var fnt = new Font("Segoe UI", 10.5f); text = text ?? "";
+    bool dois = b != MessageBoxButtons.OK; int bw = 104, bh = 36, gap = 8;
+    int botoes = dois ? 2 * bw + gap : bw;
+    Size ts = TextRenderer.MeasureText(text, fnt, new Size(300, 2000), TextFormatFlags.WordBreak);
+    int cw = Math.Max(Math.Max(74, botoes), ts.Width); int W = cw + 2 * m;
+    var lg = new EasyLogo(); lg.Location = new Point((W - 74) / 2 + 3, m); Controls.Add(lg);
+    int y = m + 70 + 6;
     var t = new Label(); t.Text = text; t.Font = fnt; t.AutoSize = false; t.TextAlign = ContentAlignment.MiddleCenter; t.BackColor = Color.Transparent;
-    t.Size = new Size(W - 48, ts.Height + 8); t.Location = new Point(24, 102); Controls.Add(t);
-    int y = 102 + ts.Height + 8 + 16; var bf = new Font("Segoe UI", 10, FontStyle.Bold);
-    if (b == MessageBoxButtons.OK) {
-      var o = new EasyButton(); o.SetEstilo(2); o.Text = "OK"; o.Font = bf; o.Size = new Size(130, 40); o.Location = new Point((W - 130) / 2, y);
+    t.Size = new Size(cw, ts.Height + 4); t.Location = new Point(m, y); Controls.Add(t); y += ts.Height + 4 + 14;
+    var bf = new Font("Segoe UI", 9.5f, FontStyle.Bold); int x0 = (W - botoes) / 2;
+    if (!dois) {
+      var o = new EasyButton(); o.SetEstilo(2); o.Text = "OK"; o.Font = bf; o.Size = new Size(bw, bh); o.Location = new Point(x0, y);
       o.Click += delegate { DialogResult = DialogResult.OK; }; Controls.Add(o);
     } else {
       bool yn = b != MessageBoxButtons.OKCancel;
-      var s1 = new EasyButton(); s1.SetEstilo(2); s1.Text = yn ? "SIM" : "OK"; s1.Font = bf; s1.Size = new Size(130, 40); s1.Location = new Point(W / 2 - 136, y);
+      var s1 = new EasyButton(); s1.SetEstilo(2); s1.Text = yn ? "SIM" : "OK"; s1.Font = bf; s1.Size = new Size(bw, bh); s1.Location = new Point(x0, y);
       s1.Click += delegate { DialogResult = yn ? DialogResult.Yes : DialogResult.OK; };
-      var n1 = new EasyButton(); n1.SetEstilo(1); n1.Text = yn ? "N\u00C3O" : "CANCELAR"; n1.Font = bf; n1.Size = new Size(130, 40); n1.Location = new Point(W / 2 + 6, y);
+      var n1 = new EasyButton(); n1.SetEstilo(4); n1.Text = yn ? "N\u00C3O" : "CANCELAR"; n1.Font = bf; n1.Size = new Size(bw, bh); n1.Location = new Point(x0 + bw + gap, y);
       n1.Click += delegate { DialogResult = yn ? DialogResult.No : DialogResult.Cancel; };
       Controls.Add(s1); Controls.Add(n1);
     }
-    ClientSize = new Size(W, y + 40 + 22);
+    ClientSize = new Size(W, y + bh + m);
   }
   protected override void OnKeyDown(KeyEventArgs e) {
     base.OnKeyDown(e);
@@ -959,7 +964,7 @@ function Portao-Telegram {
     if ($dias -gt 0) {
       (Get-Date).AddDays($dias).ToString('o') | Set-Content -LiteralPath $val -Encoding ASCII
       $script:Cfg.tgNome = $nome; Gravar-Config
-      $av = New-Object EasyAviso 'Autorizado', '', ([Drawing.Color]::White); [void]$av.ShowDialog(); $av.Dispose(); return $true
+      $av = New-Object EasyAviso 'Autorizado', ''; [void]$av.ShowDialog(); $av.Dispose(); return $true
     }
     [void][EasyBox]::Show('Pedido recusado.', 'EasyScan', 'OK', 'Information'); return $false
   } catch {
