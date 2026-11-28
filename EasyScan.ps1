@@ -32,7 +32,8 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '4.4'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '4.5'   # numero da versao (para a atualizacao automatica)
+$EsProxy   = 'https://www.graphicproducerprinter.pt/api'   # servidor: nomes por IA e Telegram sem chaves no PC do cliente
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288 } catch { }
@@ -1605,13 +1606,16 @@ function LEGACY_Verificar {
 # ============================ TELEGRAM (aviso e autorizacao, sem servidor) ============================
 function Telegram-Api([string]$metodo, [hashtable]$corpo) {
   $tok = $script:Cfg.tgToken
-  if (-not $tok) { throw 'Falta o codigo de ligacao nas DEFINICOES.' }
+  $json = [Text.Encoding]::UTF8.GetBytes(($corpo | ConvertTo-Json -Depth 6 -Compress))
+  if (-not $tok) {   # cliente sem token: passa pelo servidor da Graphic Producer
+    return Invoke-RestMethod -Uri "$EsProxy/tg/$metodo" -Method Post -TimeoutSec 65 -Headers @{ 'X-EasyScan' = '1' } -ContentType 'application/json; charset=utf-8' -Body $json
+  }
   $u = "https://api.telegram.org/bot$tok/$metodo"
-  return Invoke-RestMethod -Uri $u -Method Post -TimeoutSec 65 -ContentType 'application/json; charset=utf-8' -Body ($corpo | ConvertTo-Json -Depth 6 -Compress)
+  return Invoke-RestMethod -Uri $u -Method Post -TimeoutSec 65 -ContentType 'application/json; charset=utf-8' -Body $json
 }
 function Telegram-Enviar([string]$texto) {
-  if (-not $script:Cfg.tgChat) { throw 'Falta o destino dos avisos nas DEFINICOES.' }
-  $r = Telegram-Api 'sendMessage' @{ chat_id = $script:Cfg.tgChat; text = $texto }
+  if (-not $script:Cfg.tgChat -and $script:Cfg.tgToken) { throw 'Falta o destino dos avisos nas DEFINICOES.' }
+  $r = Telegram-Api 'sendMessage' @{ chat_id = "$($script:Cfg.tgChat)"; text = $texto }
   return [bool]$r.ok
 }
 function Telegram-DescobrirChat {
@@ -1625,14 +1629,14 @@ function Telegram-DescobrirChat {
 $script:TgDur = @(@{ t = '1 dia'; d = 1 }, @{ t = '1 semana'; d = 7 }, @{ t = '1 mes'; d = 30 }, @{ t = '6 meses'; d = 180 }, @{ t = '1 ano'; d = 365 }, @{ t = 'Sempre'; d = 36500 }, @{ t = 'Nao'; d = 0 })
 function TgDurTexto([int]$d) { foreach ($x in $script:TgDur) { if ($x.d -eq $d) { return $x.t } }; return "$d dias" }
 function Telegram-Autorizar([string]$nome) {
-  if (-not $script:Cfg.tgChat) { throw 'Falta o destino dos avisos nas DEFINICOES.' }
+  if (-not $script:Cfg.tgChat -and $script:Cfg.tgToken) { throw 'Falta o destino dos avisos nas DEFINICOES.' }
   $linhas = @(); $lin = @()
   foreach ($x in $script:TgDur) { $lin += @{ text = $x.t; callback_data = "$($x.d)" }; if ($lin.Count -eq 3) { $linhas += ,$lin; $lin = @() } }
   if ($lin.Count) { $linhas += ,$lin }
   $kb = @{ inline_keyboard = $linhas }
   $base = $script:Cfg.tgMensagem; if (-not $base) { $base = 'Pedido de acesso ao EasyScan' }
   $txt = "EasyScan - PEDIDO DE SUBSCRICAO ANUAL (30 EUR)`nNome: $nome`nPC: $env:COMPUTERNAME`n$base`nQuanto tempo autoriza?"
-  $msg = Telegram-Api 'sendMessage' @{ chat_id = $script:Cfg.tgChat; text = $txt; reply_markup = $kb }
+  $msg = Telegram-Api 'sendMessage' @{ chat_id = "$($script:Cfg.tgChat)"; text = $txt; reply_markup = $kb }
   if (-not $msg.ok) { throw 'Nao consegui enviar o pedido.' }
   $msgId = $msg.result.message_id
   $fim = [DateTime]::UtcNow.AddMinutes(5); $offset = 0
@@ -1646,7 +1650,7 @@ function Telegram-Autorizar([string]$nome) {
         $dias = [int]$cq.data
         try { [void](Telegram-Api 'answerCallbackQuery' @{ callback_query_id = $cq.id; text = 'Recebido' }) } catch { }
         $resp = if ($dias -gt 0) { 'autorizado: ' + (TgDurTexto $dias) } else { 'recusado' }
-        try { [void](Telegram-Api 'editMessageText' @{ chat_id = $script:Cfg.tgChat; message_id = $msgId; text = "$txt`n`n-> $resp" }) } catch { }
+        try { [void](Telegram-Api 'editMessageText' @{ chat_id = "$($script:Cfg.tgChat)"; message_id = $msgId; text = "$txt`n`n-> $resp" }) } catch { }
         return $dias
       }
     }
@@ -1781,7 +1785,6 @@ function Imagem-Base64([string]$png) {
 }
 function Analisar-Imagem([string]$png) {
   $key = $script:Cfg.anthropicKey; if (-not $key) { $key = $env:ANTHROPIC_API_KEY }
-  if (-not $key) { return $null }
   $pedido = 'Esta imagem foi extraida de um ficheiro de design grafico (CorelDRAW, Illustrator ou PDF). Responde APENAS com JSON, sem mais nada: ' +
             '{"nome": "nome curto do que a imagem mostra, 2 a 4 palavras em portugues, minusculas, sem acentos, separadas por _", ' +
             '"tipo": "foto" ou "grafico" ou "texto"}. Usa "texto" quando o importante da imagem e texto legivel ' +
@@ -1792,9 +1795,14 @@ function Analisar-Imagem([string]$png) {
       @{ type = 'image'; source = @{ type = 'base64'; media_type = 'image/jpeg'; data = (Imagem-Base64 $png) } },
       @{ type = 'text'; text = $pedido }) })
   } | ConvertTo-Json -Depth 10 -Compress
-  $r = Invoke-RestMethod -Uri 'https://api.anthropic.com/v1/messages' -Method Post -TimeoutSec 90 `
-        -Headers @{ 'x-api-key' = $key; 'anthropic-version' = '2023-06-01' } `
-        -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($corpo))
+  if ($key) {
+    $r = Invoke-RestMethod -Uri 'https://api.anthropic.com/v1/messages' -Method Post -TimeoutSec 90 `
+          -Headers @{ 'x-api-key' = $key; 'anthropic-version' = '2023-06-01' } `
+          -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($corpo))
+  } else {   # cliente sem chave: o servidor da Graphic Producer faz o pedido
+    $r = Invoke-RestMethod -Uri "$EsProxy/claude" -Method Post -TimeoutSec 90 -Headers @{ 'X-EasyScan' = '1' } `
+          -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($corpo))
+  }
   $txt = ($r.content | Where-Object { $_.type -eq 'text' } | Select-Object -First 1).text
   if ($txt -notmatch '\{[\s\S]*\}') { return $null }
   $j = $Matches[0] | ConvertFrom-Json
@@ -2420,7 +2428,6 @@ function Iniciar {
   }
   $script:Cfg.destino = $destino; $script:Cfg.motor = $script:Motor; $script:Cfg.formato = $script:Formato
   $script:Cfg.preview = [string]$chkPreview.Checked; $script:Cfg.youcamCmp = [string]$chkYce.Checked; Gravar-Config
-  if (-not ($script:Cfg.anthropicKey -or $env:ANTHROPIC_API_KEY)) { Log 'Aviso: sem chave do Claude nas DEFINICOES - os TIFF ficam com nomes imagem_NN e sem detecao de texto.' }
   $script:Ocupado = $true; $script:Parar = $false; $script:ModeloFixo = $null
   if ($script:Cfg.tgAviso -eq 'True' -and $script:Cfg.tgToken) {
     try { [void](Telegram-Enviar ("EasyScan em uso`nPC: $env:COMPUTERNAME`nFicheiros: $($script:Fila.Count)`n$(Get-Date -Format 'dd-MM-yyyy HH:mm')")) } catch { Log "  (aviso nao enviado)" }
@@ -2471,15 +2478,9 @@ function Definicoes-Simples {
   $f.Controls.AddRange(@($l, $tChr, $v, $ok, $cx))
   [void]$f.ShowDialog($form)
 }
-# cria no ambiente de trabalho o "EasyScan Instalacao.zip" para os colegas (com a chave e a autorizacao ligada)
+# cria no ambiente de trabalho o "EasyScan Instalacao.zip" para os colegas (sem chaves; autorizacao ligada)
 function Criar-Instalacao {
-  if (-not $script:Cfg.anthropicKey) {
-    $r = [EasyBox]::Show('Ainda nao ha chave do Claude nas DEFINICOES: na instalacao os nomes das imagens nao vao funcionar. Continuar mesmo assim?', 'EasyScan', 'YesNo', 'Warning')
-    if ($r -ne 'Yes') { return }
-  }
-  if (-not ($script:Cfg.tgToken -and $script:Cfg.tgChat)) {
-    [void][EasyBox]::Show('Falta o codigo de ligacao ou o destino dos avisos: sem isso a instalacao nao consegue pedir autorizacao.', 'EasyScan', 'OK', 'Warning'); return
-  }
+  # desde a 4.5 a instalacao nao leva chaves: os nomes e o Telegram passam pelo servidor da Graphic Producer
   $desk = [Environment]::GetFolderPath('Desktop')
   $zip = Join-Path $desk 'EasyScan Instalacao.zip'
   $tmp = Join-Path $env:TEMP ('es_inst_' + [guid]::NewGuid().ToString('N'))
@@ -2491,8 +2492,8 @@ function Criar-Instalacao {
     Get-ChildItem -LiteralPath $Aqui -Force | Where-Object { ($fora -notcontains $_.Name) -and ($_.Name -notlike 'EasyScan_Ativador*') -and ($_.Name -notlike '*.zip') } |
       ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $dst -Recurse -Force }
     $c = [ordered]@{ destino = ''; motor = $script:Cfg.motor; formato = 'tif'; preview = 'True'; youcamCmp = 'False'
-      anthropicKey = $script:Cfg.anthropicKey; modelo = $script:Cfg.modelo; chrome = ''
-      tgToken = $script:Cfg.tgToken; tgChat = $script:Cfg.tgChat; tgAviso = 'False'; tgGate = 'True'
+      anthropicKey = ''; modelo = $script:Cfg.modelo; chrome = ''
+      tgToken = ''; tgChat = ''; tgAviso = 'False'; tgGate = 'True'
       tgMensagem = $script:Cfg.tgMensagem; tgNome = ''; updateUrl = $script:Cfg.updateUrl }
     $c | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $dst 'config.json') -Encoding UTF8
     if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
@@ -2570,7 +2571,7 @@ function Definicoes {
 
 # ------------------------------------------------------------------ janela
 # versao INSTALACAO: a autorizacao fica sempre ligada (nao se desliga nas DEFINICOES)
-if (-not (Es-Admin) -and $script:Cfg.tgToken -and $script:Cfg.tgChat) { $script:Cfg.tgGate = 'True' }
+if (-not (Es-Admin)) { $script:Cfg.tgGate = 'True' }   # clientes: subscricao sempre ativa (pelo servidor se nao houver token)
 if (-not (Verificar-Licenca)) { exit }
 
 # avaliacao por utilizacoes (contadas em cada MELHORAR, dentro de Iniciar)
