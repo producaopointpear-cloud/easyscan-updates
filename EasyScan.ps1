@@ -1,4 +1,4 @@
-﻿# EasyScan.ps1  -  tira os bitmaps de um ficheiro CorelDRAW, melhora-os (Upscayl ou YouCam)
+﻿# EasyScan.ps1  -  tira os bitmaps de um ficheiro CorelDRAW / Illustrator / PDF, melhora-os (Upscayl ou YouCam)
 # e grava TIFF com transparencia, com um nome dado pelo Claude a partir do que a imagem mostra.
 # Abrir com EasyScan.bat (duplo clique) ou arrastar ficheiros .cdr para cima do .bat.
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Ficheiros)
@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '4.1'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '4.2'   # numero da versao (para a atualizacao automatica)
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288 } catch { }
@@ -159,7 +159,7 @@ public class EasyButton : Control {
 
 // Zona de arrastar e largar
 public class EasyDrop : Control {
-  public string L1 = "Arrasta para aqui o CorelDRAW ou imagens"; public string L2 = "(.cdr  .jpg  .png  .tif)  ou clica para escolher"; public bool Quente;
+  public string L1 = "Arrasta para aqui CorelDRAW, Illustrator, PDF ou imagens"; public string L2 = "(.cdr  .ai  .pdf  .jpg  .png  .tif)  ou clica para escolher"; public bool Quente;
   public EasyDrop() {
     SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer |
              ControlStyles.SupportsTransparentBackColor | ControlStyles.ResizeRedraw, true);
@@ -627,6 +627,702 @@ public class Cdp : IDisposable {
   public void Dispose() { try { ws.Abort(); ws.Dispose(); } catch { } }
 }
 '@
+# leitor de PDF / Illustrator (.ai): tira as imagens incorporadas. Se nao compilar, o resto do programa continua.
+$script:TemPdf = $false
+try {
+  Add-Type -AssemblyName PresentationCore, WindowsBase, System.Xaml -ErrorAction SilentlyContinue
+  $refPdf = @('System.Drawing') + @([AppDomain]::CurrentDomain.GetAssemblies() | Where-Object { $_.GetName().Name -in @('PresentationCore', 'WindowsBase', 'System.Xaml') } | ForEach-Object { $_.Location })
+  Add-Type -ReferencedAssemblies $refPdf -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.IO.Compression;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+#if !MONO
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+#endif
+
+// Tira as imagens de um PDF ou de um .ai do Illustrator (parte compativel com PDF)
+// e grava-as como bitmap_NN_LxA.png (32 bits, com transparencia quando ha SMask).
+public static class PdfImg {
+  public class PRef { public int N; public PRef(int n) { N = n; } }
+  public class PName { public string V; public PName(string v) { V = v; } public override string ToString() { return V; } }
+
+  // ---- estado para correr em segundo plano
+  public static volatile bool Pronto = true;
+  public static string Erro = "";
+  public static int Total = 0, Cmyk = 0, Ignoradas = 0;
+  public static void Iniciar(string pdf, string dir) {
+    Pronto = false; Erro = ""; Total = 0; Cmyk = 0; Ignoradas = 0;
+    var t = new Thread(delegate () {
+      try { Total = Extrair(pdf, dir); } catch (Exception ex) { Erro = ex.Message; } finally { Pronto = true; }
+    }, 64 * 1024 * 1024);
+    t.IsBackground = true; t.SetApartmentState(ApartmentState.STA); t.Start();
+  }
+
+  static byte[] B;
+  static Dictionary<int, long> Offs;
+  static Dictionary<int, object> ObjCache;
+  static Dictionary<int, byte[]> Packed;   // objetos dentro de /ObjStm (texto)
+
+  public static int Extrair(string pdf, string dir) {
+    B = File.ReadAllBytes(pdf);
+    Directory.CreateDirectory(dir);
+    Offs = new Dictionary<int, long>(); ObjCache = new Dictionary<int, object>(); Packed = new Dictionary<int, byte[]>();
+    string s = Encoding.GetEncoding(28591).GetString(B);
+    if (s.IndexOf("%PDF", 0, Math.Min(s.Length, 4096), StringComparison.Ordinal) < 0 && s.IndexOf(" obj", StringComparison.Ordinal) < 0)
+      throw new Exception("SEMPDF");
+    foreach (Match m in Regex.Matches(s, @"(?<![0-9])(\d{1,8})\s+(\d{1,5})\s+obj\b")) {
+      int n = int.Parse(m.Groups[1].Value); Offs[n] = m.Index;   // a ultima ocorrencia ganha (atualizacoes incrementais)
+    }
+    if (Regex.IsMatch(s, @"/Encrypt\s+\d+\s+\d+\s+R") || s.Contains("/Encrypt<<") || s.Contains("/Encrypt <<")) throw new Exception("PROTEGIDO");
+    s = null;
+    // objetos comprimidos em /ObjStm
+    foreach (var kv in new List<KeyValuePair<int, long>>(Offs)) {
+      try {
+        long p; var d = LerCab(kv.Value, out p) as Dictionary<string, object>;
+        if (d == null || NomeDe(d, "Type") != "ObjStm") continue;
+        byte[] dados = Descodificar(d, LerStream(d, p));
+        if (dados == null) continue;
+        int n = (int)Num(Res(Get(d, "N"))), first = (int)Num(Res(Get(d, "First")));
+        long q = 0; var nums = new List<int>(); var ofs = new List<int>();
+        for (int i = 0; i < n; i++) { nums.Add((int)Num(Parse(dados, ref q))); ofs.Add((int)Num(Parse(dados, ref q))); }
+        for (int i = 0; i < n; i++) {
+          int a = first + ofs[i], b = (i + 1 < n) ? first + ofs[i + 1] : dados.Length;
+          if (a < 0 || b > dados.Length || b <= a) continue;
+          var x = new byte[b - a]; Buffer.BlockCopy(dados, a, x, 0, b - a);
+          if (!Offs.ContainsKey(nums[i]) && !Packed.ContainsKey(nums[i])) Packed[nums[i]] = x;
+        }
+      } catch { }
+    }
+    // imagens: tudo o que e /Subtype /Image; as SMask de outras imagens nao contam como imagens
+    var imgs = new List<KeyValuePair<int, Dictionary<string, object>>>(); var mascaras = new HashSet<int>();
+    var chaves = new List<int>(Offs.Keys); chaves.Sort();
+    foreach (int n in chaves) {
+      try {
+        long p; var d = LerCab(Offs[n], out p) as Dictionary<string, object>;
+        if (d == null || NomeDe(d, "Subtype") != "Image") continue;
+        var sm = Get(d, "SMask") as PRef; if (sm != null) mascaras.Add(sm.N);
+        var mk = Get(d, "Mask") as PRef; if (mk != null) mascaras.Add(mk.N);
+        imgs.Add(new KeyValuePair<int, Dictionary<string, object>>(n, d));
+      } catch { }
+    }
+    int k = 0;
+    foreach (var im in imgs) {
+      if (mascaras.Contains(im.Key)) continue;
+      var d = im.Value;
+      object imk = Res(Get(d, "ImageMask")); if (imk is bool && (bool)imk) continue;
+      try {
+        Bitmap bmp = Imagem(im.Key);
+        if (bmp == null) { Ignoradas++; continue; }
+        using (bmp) {
+          k++;
+          bmp.Save(Path.Combine(dir, string.Format("bitmap_{0:00}_{1}x{2}.png", k, bmp.Width, bmp.Height)), ImageFormat.Png);
+        }
+      } catch { Ignoradas++; }
+    }
+    B = null; ObjCache = null; Packed = null; Offs = null; GC.Collect();
+    return k;
+  }
+
+  // ------------------------------------------------------------- imagem -> Bitmap
+  static Bitmap Imagem(int num) {
+    long p; var d = (Dictionary<string, object>)LerCab(Offs[num], out p);
+    int w = (int)Num(Res(Get(d, "Width"))), h = (int)Num(Res(Get(d, "Height")));
+    if (w <= 0 || h <= 0 || (long)w * h > 400L * 1000 * 1000) return null;
+    byte[] raw = LerStream(d, p);
+    var filtros = Filtros(d);
+    string ultimo = filtros.Count > 0 ? filtros[filtros.Count - 1] : "";
+    object cs = Res(Get(d, "ColorSpace"));
+    double[] dec = NumArr(Res(Get(d, "Decode")));
+    byte[] argb;   // BGRA
+    if (ultimo == "DCTDecode" || ultimo == "DCT") {
+      byte[] jpg = Descodificar(d, raw, true);
+      argb = Jpeg(jpg, w, h, cs, dec);
+    } else if (ultimo == "JPXDecode" || ultimo == "CCITTFaxDecode" || ultimo == "JBIG2Decode") {
+      return null;
+    } else {
+      byte[] dados = Descodificar(d, raw);
+      if (dados == null) return null;
+      int bpc = (int)Num(Res(Get(d, "BitsPerComponent")), 8);
+      argb = Pixeis(dados, w, h, bpc, cs, dec);
+    }
+    if (argb == null) return null;
+    // transparencia (SMask)
+    var sm = Get(d, "SMask") as PRef;
+    if (sm != null) { try { Alfa(argb, w, h, sm.N); } catch { } }
+    var bmp = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+    var bd = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+    for (int y = 0; y < h; y++) Marshal.Copy(argb, y * w * 4, new IntPtr(bd.Scan0.ToInt64() + (long)y * bd.Stride), w * 4);
+    bmp.UnlockBits(bd);
+    return bmp;
+  }
+
+  static void Alfa(byte[] argb, int w, int h, int num) {
+    long p; var d = (Dictionary<string, object>)LerCab(Offs[num], out p);
+    int mw = (int)Num(Res(Get(d, "Width"))), mh = (int)Num(Res(Get(d, "Height")));
+    var filtros = Filtros(d); string ultimo = filtros.Count > 0 ? filtros[filtros.Count - 1] : "";
+    byte[] g;
+    if (ultimo == "DCTDecode") g = Jpeg(Descodificar(d, LerStream(d, p), true), mw, mh, new PName("DeviceGray"), null);
+    else g = Pixeis(Descodificar(d, LerStream(d, p)), mw, mh, (int)Num(Res(Get(d, "BitsPerComponent")), 8), new PName("DeviceGray"), NumArr(Res(Get(d, "Decode"))));
+    if (g == null) return;
+    for (int y = 0; y < h; y++) {
+      int sy = (int)((long)y * mh / h);
+      for (int x = 0; x < w; x++) {
+        int sx = (int)((long)x * mw / w);
+        argb[(y * w + x) * 4 + 3] = g[(sy * mw + sx) * 4];   // cinzento -> alfa
+      }
+    }
+  }
+
+  // espaco de cor -> (tipo, componentes)
+  class Cor { public string T = "RGB"; public int N = 3; public byte[] Lut; public int Hival; public Cor Base; }
+  static Cor EspacoCor(object cs) {
+    cs = Res(cs); var c = new Cor();
+    if (cs is PName) {
+      string v = ((PName)cs).V;
+      if (v == "DeviceGray" || v == "CalGray" || v == "G") { c.T = "G"; c.N = 1; }
+      else if (v == "DeviceCMYK" || v == "CMYK") { c.T = "CMYK"; c.N = 4; }
+      else { c.T = "RGB"; c.N = 3; }
+      return c;
+    }
+    var a = cs as List<object>;
+    if (a == null || a.Count == 0) { c.T = "RGB"; c.N = 3; return c; }
+    string t = Convert.ToString(Res(a[0]));
+    if (t == "ICCBased") {
+      long p; var sd = LerCab(Offs[((PRef)a[1]).N], out p) as Dictionary<string, object>;
+      int n = (int)Num(Res(Get(sd, "N")), 3);
+      object alt = Get(sd, "Alternate");
+      if (alt != null) { var ca = EspacoCor(alt); if (ca.N == n) return ca; }
+      c.N = n; c.T = n == 1 ? "G" : (n == 4 ? "CMYK" : "RGB"); return c;
+    }
+    if (t == "CalRGB" || t == "Lab") { c.T = "RGB"; c.N = 3; return c; }
+    if (t == "CalGray") { c.T = "G"; c.N = 1; return c; }
+    if (t == "Indexed" || t == "I") {
+      c.T = "I"; c.N = 1; c.Base = EspacoCor(a[1]); c.Hival = (int)Num(Res(a[2]));
+      object lk = a[3];
+      if (lk is PRef) {
+        object o = Res(lk);
+        if (o is byte[]) c.Lut = (byte[])o;
+        else { long p; var ld = LerCab(Offs[((PRef)lk).N], out p) as Dictionary<string, object>; c.Lut = Descodificar(ld, LerStream(ld, p)); }
+      } else c.Lut = lk as byte[];
+      return c;
+    }
+    if (t == "Separation") { c.T = "SEP"; c.N = 1; return c; }
+    if (t == "DeviceN") { var nomes = Res(a[1]) as List<object>; c.T = "DEVN"; c.N = nomes != null ? nomes.Count : 1; return c; }
+    if (t == "Pattern") { c.T = "RGB"; c.N = 3; return c; }
+    return c;
+  }
+
+  static byte[] Pixeis(byte[] dados, int w, int h, int bpc, object csObj, double[] dec) {
+    if (dados == null) return null;
+    var cs = EspacoCor(csObj);
+    int n = cs.N;
+    int linha = (w * n * bpc + 7) / 8;
+    var o = new byte[w * h * 4];
+    int max = (1 << Math.Min(bpc, 16)) - 1;
+    var v = new int[Math.Max(n, 1)];
+    for (int y = 0; y < h; y++) {
+      long lb = (long)y * linha;
+      if (lb >= dados.Length) break;
+      for (int x = 0; x < w; x++) {
+        for (int c = 0; c < n; c++) {
+          int idx = x * n + c; int val;
+          if (bpc == 8) { long q = lb + idx; val = q < dados.Length ? dados[q] : 0; }
+          else if (bpc == 16) { long q = lb + idx * 2; val = q < dados.Length ? dados[q] : 0; }
+          else {
+            long bit = (long)idx * bpc; long q = lb + (bit >> 3);
+            int b = q < dados.Length ? dados[q] : 0; int sh = 8 - (int)(bit & 7) - bpc;
+            int raw = (b >> sh) & max;
+            val = cs.T == "I" ? raw : raw * 255 / max;
+          }
+          if (dec != null && dec.Length >= 2 * (c + 1) && cs.T != "I") {
+            double d0 = dec[2 * c], d1 = dec[2 * c + 1];
+            val = (int)Math.Round(255 * (d0 + (d1 - d0) * val / 255.0)); if (val < 0) val = 0; if (val > 255) val = 255;
+          }
+          v[c] = val;
+        }
+        Escrever(o, (y * w + x) * 4, cs, v);
+      }
+    }
+    if (cs.T == "CMYK" || (cs.T == "I" && cs.Base != null && cs.Base.T == "CMYK")) Cmyk++;
+    return o;
+  }
+
+  static void Escrever(byte[] o, int i, Cor cs, int[] v) {
+    int r = 0, g = 0, b = 0;
+    switch (cs.T) {
+      case "G": r = g = b = v[0]; break;
+      case "SEP": r = g = b = 255 - v[0]; break;
+      case "CMYK": CmykRgb(v[0], v[1], v[2], v[3], out r, out g, out b); break;
+      case "DEVN": { int s = 0; for (int c = 0; c < cs.N; c++) s += v[c]; int t = Math.Min(255, s); r = g = b = 255 - t; break; }
+      case "I": {
+        int ix = Math.Min(Math.Max(v[0], 0), cs.Hival); var bs = cs.Base ?? new Cor(); int bn = bs.N; int q = ix * bn;
+        if (cs.Lut == null || q + bn > cs.Lut.Length) break;
+        if (bs.T == "G") r = g = b = cs.Lut[q];
+        else if (bs.T == "CMYK") CmykRgb(cs.Lut[q], cs.Lut[q + 1], cs.Lut[q + 2], cs.Lut[q + 3], out r, out g, out b);
+        else { r = cs.Lut[q]; g = cs.Lut[q + 1]; b = cs.Lut[q + 2]; }
+        break;
+      }
+      default: r = v[0]; g = cs.N > 1 ? v[1] : v[0]; b = cs.N > 2 ? v[2] : v[0]; break;
+    }
+    o[i] = (byte)b; o[i + 1] = (byte)g; o[i + 2] = (byte)r; o[i + 3] = 255;
+  }
+
+  static void CmykRgb(int c, int m, int y, int k, out int r, out int g, out int b) {
+    r = (255 - c) * (255 - k) / 255; g = (255 - m) * (255 - k) / 255; b = (255 - y) * (255 - k) / 255;
+  }
+
+  // JPEG -> BGRA (RGB, cinzento ou CMYK)
+  static byte[] Jpeg(byte[] jpg, int w, int h, object csObj, double[] dec) {
+    if (jpg == null) return null;
+    var cs = EspacoCor(csObj);
+#if !MONO
+    try {
+      var dc = BitmapDecoder.Create(new MemoryStream(jpg), BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+      BitmapSource src = dc.Frames[0];
+      int sw = src.PixelWidth, shh = src.PixelHeight;
+      if (src.Format == PixelFormats.Cmyk32) {
+        var px = new byte[sw * shh * 4]; src.CopyPixels(px, sw * 4, 0);
+        bool inv = dec != null && dec.Length >= 2 && dec[0] > dec[1];
+        long soma = 0;
+        for (int i = 0; i < px.Length; i += 4) soma += px[i] + px[i + 1] + px[i + 2] + px[i + 3];
+        double media = soma / (double)px.Length; if (inv) media = 255 - media;
+        if (media > 190) inv = !inv;   // JPEG CMYK da Adobe vem invertido: um fundo branco aparece como tinta cheia
+        var o = new byte[sw * shh * 4];
+        for (int i = 0; i < px.Length; i += 4) {
+          int c = px[i], m = px[i + 1], y = px[i + 2], k = px[i + 3];
+          if (inv) { c = 255 - c; m = 255 - m; y = 255 - y; k = 255 - k; }
+          int r, g, b; CmykRgb(c, m, y, k, out r, out g, out b);
+          o[i] = (byte)b; o[i + 1] = (byte)g; o[i + 2] = (byte)r; o[i + 3] = 255;
+        }
+        Cmyk++;
+        return Ajustar(o, sw, shh, w, h);
+      } else {
+        var cv = new FormatConvertedBitmap(src, PixelFormats.Bgra32, null, 0);
+        var o = new byte[sw * shh * 4]; cv.CopyPixels(o, sw * 4, 0);
+        if (dec != null && dec.Length >= 2 && dec[0] > dec[1]) for (int i = 0; i < o.Length; i += 4) { o[i] = (byte)(255 - o[i]); o[i + 1] = (byte)(255 - o[i + 1]); o[i + 2] = (byte)(255 - o[i + 2]); }
+        return Ajustar(o, sw, shh, w, h);
+      }
+    } catch { }
+#endif
+    using (var ms = new MemoryStream(jpg))
+    using (var im = Image.FromStream(ms))
+    using (var bm = new Bitmap(im.Width, im.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb)) {
+      using (var gr = Graphics.FromImage(bm)) gr.DrawImage(im, 0, 0, im.Width, im.Height);
+      var bd = bm.LockBits(new Rectangle(0, 0, bm.Width, bm.Height), ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+      var o = new byte[bm.Width * bm.Height * 4];
+      for (int y = 0; y < bm.Height; y++) Marshal.Copy(new IntPtr(bd.Scan0.ToInt64() + (long)y * bd.Stride), o, y * bm.Width * 4, bm.Width * 4);
+      bm.UnlockBits(bd);
+      return Ajustar(o, bm.Width, bm.Height, w, h);
+    }
+  }
+
+  static byte[] Ajustar(byte[] o, int sw, int sh, int w, int h) {
+    if (sw == w && sh == h) return o;
+    var r = new byte[w * h * 4];
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+      int sy = (int)((long)y * sh / h), sx = (int)((long)x * sw / w);
+      Buffer.BlockCopy(o, (sy * sw + sx) * 4, r, (y * w + x) * 4, 4);
+    }
+    return r;
+  }
+
+  // ------------------------------------------------------------- filtros
+  static List<string> Filtros(Dictionary<string, object> d) {
+    var l = new List<string>(); object f = Res(Get(d, "Filter"));
+    if (f is PName) l.Add(((PName)f).V);
+    else if (f is List<object>) foreach (var x in (List<object>)f) l.Add(Convert.ToString(Res(x)));
+    return l;
+  }
+  static Dictionary<string, object> Parms(Dictionary<string, object> d, int i) {
+    object p = Res(Get(d, "DecodeParms")); if (p == null) p = Res(Get(d, "DP"));
+    if (p is List<object>) { var l = (List<object>)p; p = i < l.Count ? Res(l[i]) : null; }
+    return p as Dictionary<string, object>;
+  }
+
+  static byte[] Descodificar(Dictionary<string, object> d, byte[] dados) { return Descodificar(d, dados, false); }
+  static byte[] Descodificar(Dictionary<string, object> d, byte[] dados, bool pararNoDct) {
+    var fs = Filtros(d);
+    for (int i = 0; i < fs.Count && dados != null; i++) {
+      string f = fs[i];
+      if (f == "FlateDecode" || f == "Fl") { dados = Inflar(dados); dados = Preditor(dados, Parms(d, i)); }
+      else if (f == "ASCIIHexDecode" || f == "AHx") dados = Hex(dados);
+      else if (f == "ASCII85Decode" || f == "A85") dados = A85(dados);
+      else if (f == "LZWDecode" || f == "LZW") { dados = Lzw(dados, Parms(d, i)); dados = Preditor(dados, Parms(d, i)); }
+      else if (f == "RunLengthDecode" || f == "RL") dados = RunLen(dados);
+      else if (f == "DCTDecode" || f == "DCT") { if (pararNoDct) return dados; return null; }
+      else return null;
+    }
+    return dados;
+  }
+
+  static byte[] Inflar(byte[] z) {
+    int ini = 0;
+    if (z.Length > 2 && (z[0] & 0x0F) == 8 && ((z[0] << 8) | z[1]) % 31 == 0) ini = 2;
+    var o = new MemoryStream();
+    try {
+      using (var ds = new DeflateStream(new MemoryStream(z, ini, z.Length - ini), CompressionMode.Decompress)) {
+        var buf = new byte[65536]; int n;
+        while ((n = ds.Read(buf, 0, buf.Length)) > 0) o.Write(buf, 0, n);
+      }
+    } catch { }   // stream truncado: fica o que deu
+    return o.ToArray();
+  }
+
+  static byte[] Preditor(byte[] d, Dictionary<string, object> p) {
+    if (p == null || d == null) return d;
+    int pred = (int)Num(Res(Get(p, "Predictor")), 1); if (pred < 2) return d;
+    int cols = (int)Num(Res(Get(p, "Columns")), 1), cores = (int)Num(Res(Get(p, "Colors")), 1), bpc = (int)Num(Res(Get(p, "BitsPerComponent")), 8);
+    int bpp = Math.Max(1, (cores * bpc + 7) / 8), linha = (cols * cores * bpc + 7) / 8;
+    if (pred == 2) {
+      if (bpc != 8) return d;
+      for (int r = 0; r * linha < d.Length; r++) for (int i = bpp; i < linha && r * linha + i < d.Length; i++) d[r * linha + i] = (byte)(d[r * linha + i] + d[r * linha + i - bpp]);
+      return d;
+    }
+    var o = new MemoryStream(); var ant = new byte[linha]; var cur = new byte[linha];
+    int pos = 0;
+    while (pos < d.Length) {
+      int t = d[pos++]; int n = Math.Min(linha, d.Length - pos);
+      Array.Clear(cur, 0, linha); Buffer.BlockCopy(d, pos, cur, 0, n); pos += linha;
+      for (int i = 0; i < linha; i++) {
+        int a = i >= bpp ? cur[i - bpp] : 0, b = ant[i], c = i >= bpp ? ant[i - bpp] : 0, x = cur[i];
+        switch (t) {
+          case 1: x += a; break;
+          case 2: x += b; break;
+          case 3: x += (a + b) / 2; break;
+          case 4: { int pp = a + b - c, pa = Math.Abs(pp - a), pb = Math.Abs(pp - b), pc = Math.Abs(pp - c); x += (pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c); break; }
+        }
+        cur[i] = (byte)x;
+      }
+      o.Write(cur, 0, linha); var tmp = ant; ant = cur; cur = tmp;
+    }
+    return o.ToArray();
+  }
+
+  static byte[] Hex(byte[] d) {
+    var o = new MemoryStream(); int hi = -1;
+    foreach (byte c in d) {
+      if (c == '>') break;
+      int v = c >= '0' && c <= '9' ? c - '0' : (c >= 'a' && c <= 'f' ? c - 'a' + 10 : (c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1));
+      if (v < 0) continue;
+      if (hi < 0) hi = v; else { o.WriteByte((byte)(hi * 16 + v)); hi = -1; }
+    }
+    if (hi >= 0) o.WriteByte((byte)(hi * 16));
+    return o.ToArray();
+  }
+
+  static byte[] A85(byte[] d) {
+    var o = new MemoryStream(); var g = new int[5]; int n = 0;
+    for (int i = 0; i < d.Length; i++) {
+      byte c = d[i];
+      if (c == '~') break;
+      if (c == 'z' && n == 0) { o.Write(new byte[4], 0, 4); continue; }
+      if (c < '!' || c > 'u') continue;
+      g[n++] = c - '!';
+      if (n == 5) { long v = 0; for (int j = 0; j < 5; j++) v = v * 85 + g[j]; for (int j = 3; j >= 0; j--) o.WriteByte((byte)(v >> (8 * j))); n = 0; }
+    }
+    if (n > 1) { for (int j = n; j < 5; j++) g[j] = 84; long v = 0; for (int j = 0; j < 5; j++) v = v * 85 + g[j]; for (int j = 0; j < n - 1; j++) o.WriteByte((byte)(v >> (8 * (3 - j)))); }
+    return o.ToArray();
+  }
+
+  static byte[] RunLen(byte[] d) {
+    var o = new MemoryStream(); int i = 0;
+    while (i < d.Length) {
+      int l = d[i++]; if (l == 128) break;
+      if (l < 128) { int n = Math.Min(l + 1, d.Length - i); o.Write(d, i, n); i += n; }
+      else if (i < d.Length) { byte b = d[i++]; for (int k = 0; k < 257 - l; k++) o.WriteByte(b); }
+    }
+    return o.ToArray();
+  }
+
+  static byte[] Lzw(byte[] d, Dictionary<string, object> p) {
+    int early = (int)Num(Res(Get(p, "EarlyChange")), 1);
+    var o = new MemoryStream(); var tab = new List<byte[]>();
+    Action reset = delegate () { tab.Clear(); for (int i = 0; i < 256; i++) tab.Add(new byte[] { (byte)i }); tab.Add(null); tab.Add(null); };
+    reset();
+    int bits = 9; long acc = 0; int nacc = 0; byte[] prev = null;
+    foreach (byte b in d) {
+      acc = (acc << 8) | b; nacc += 8;
+      while (nacc >= bits) {
+        int code = (int)((acc >> (nacc - bits)) & ((1 << bits) - 1)); nacc -= bits;
+        if (code == 256) { reset(); bits = 9; prev = null; continue; }
+        if (code == 257) return o.ToArray();
+        byte[] e;
+        if (code < tab.Count && tab[code] != null) e = tab[code];
+        else if (prev != null) { e = new byte[prev.Length + 1]; Buffer.BlockCopy(prev, 0, e, 0, prev.Length); e[prev.Length] = prev[0]; }
+        else return o.ToArray();
+        o.Write(e, 0, e.Length);
+        if (prev != null) { var ne = new byte[prev.Length + 1]; Buffer.BlockCopy(prev, 0, ne, 0, prev.Length); ne[prev.Length] = e[0]; tab.Add(ne); }
+        prev = e;
+        int lim = tab.Count + early;
+        if (lim >= 4096) bits = 12; else if (lim >= 2048) bits = 12; else if (lim >= 1024) bits = 11; else if (lim >= 512) bits = 10; else bits = 9;
+      }
+    }
+    return o.ToArray();
+  }
+
+  // ------------------------------------------------------------- leitura de objetos
+  static object LerCab(long off, out long depois) {
+    long p = off;
+    Parse(B, ref p); Parse(B, ref p);   // numero e geracao
+    Ws(B, ref p);
+    if (Chave(B, p, "obj")) p += 3;
+    object o = Parse(B, ref p);
+    depois = p;
+    return o;
+  }
+
+  static byte[] LerStream(Dictionary<string, object> d, long p) {
+    Ws(B, ref p);
+    if (!Chave(B, p, "stream")) return null;
+    p += 6;
+    if (p < B.Length && B[p] == '\r') p++;
+    if (p < B.Length && B[p] == '\n') p++;
+    long len = -1;
+    try { object l = Res(Get(d, "Length")); if (l is double) len = (long)(double)l; } catch { }
+    bool ok = len >= 0 && p + len <= B.Length;
+    if (ok) {   // confirma que o 'endstream' vem a seguir
+      long q = p + len; int lim = 0;
+      while (q < B.Length && lim < 4 && (B[q] == '\r' || B[q] == '\n' || B[q] == ' ')) { q++; lim++; }
+      ok = Chave(B, q, "endstream");
+    }
+    if (!ok) {
+      long e = Procurar(B, "endstream", p); if (e < 0) e = B.Length;
+      long f = e; if (f > p && B[f - 1] == '\n') f--; if (f > p && B[f - 1] == '\r') f--;
+      len = f - p;
+    }
+    var r = new byte[len]; Buffer.BlockCopy(B, (int)p, r, 0, (int)len);
+    return r;
+  }
+
+  static long Procurar(byte[] b, string k, long de) {
+    for (long i = de; i <= b.Length - k.Length; i++) {
+      if (b[i] != k[0]) continue;
+      if (Chave(b, i, k)) return i;
+    }
+    return -1;
+  }
+  static bool Chave(byte[] b, long p, string k) {
+    if (p + k.Length > b.Length) return false;
+    for (int i = 0; i < k.Length; i++) if (b[p + i] != k[i]) return false;
+    return true;
+  }
+
+  static object Res(object o) {
+    int guarda = 0;
+    while (o is PRef && guarda++ < 20) {
+      int n = ((PRef)o).N; object v;
+      if (ObjCache.TryGetValue(n, out v)) { o = v; continue; }
+      if (Offs.ContainsKey(n)) { long p; v = LerCab(Offs[n], out p); }
+      else if (Packed.ContainsKey(n)) { long q = 0; v = Parse(Packed[n], ref q); }
+      else v = null;
+      ObjCache[n] = v; o = v;
+    }
+    return o;
+  }
+
+  static object Get(Dictionary<string, object> d, string k) { object v; if (d != null && d.TryGetValue(k, out v)) return v; return null; }
+  static string NomeDe(Dictionary<string, object> d, string k) { var v = Res(Get(d, k)) as PName; return v == null ? null : v.V; }
+  static double Num(object o) { return Num(o, 0); }
+  static double Num(object o, double def) { if (o is double) return (double)o; return def; }
+  static double[] NumArr(object o) {
+    var l = o as List<object>; if (l == null) return null;
+    var r = new double[l.Count]; for (int i = 0; i < l.Count; i++) r[i] = Num(Res(l[i])); return r;
+  }
+
+  static bool EWs(byte c) { return c == 0 || c == 9 || c == 10 || c == 12 || c == 13 || c == 32; }
+  static bool EDelim(byte c) { return c == '(' || c == ')' || c == '<' || c == '>' || c == '[' || c == ']' || c == '{' || c == '}' || c == '/' || c == '%'; }
+  static void Ws(byte[] b, ref long p) {
+    while (p < b.Length) {
+      if (EWs(b[p])) { p++; continue; }
+      if (b[p] == '%') { while (p < b.Length && b[p] != '\n' && b[p] != '\r') p++; continue; }
+      break;
+    }
+  }
+
+  static object Parse(byte[] b, ref long p) {
+    Ws(b, ref p);
+    if (p >= b.Length) return null;
+    byte c = b[p];
+    if (c == '<' && p + 1 < b.Length && b[p + 1] == '<') {
+      p += 2; var d = new Dictionary<string, object>();
+      while (true) {
+        Ws(b, ref p);
+        if (p >= b.Length) break;
+        if (b[p] == '>' && p + 1 < b.Length && b[p + 1] == '>') { p += 2; break; }
+        object k = Parse(b, ref p);
+        if (!(k is PName)) { if (k == null) break; continue; }
+        object v = Parse(b, ref p);
+        d[((PName)k).V] = v;
+      }
+      return d;
+    }
+    if (c == '[') {
+      p++; var l = new List<object>();
+      while (true) {
+        Ws(b, ref p);
+        if (p >= b.Length) break;
+        if (b[p] == ']') { p++; break; }
+        long antes = p; object v = Parse(b, ref p);
+        if (p == antes) { p++; continue; }
+        l.Add(v);
+      }
+      return l;
+    }
+    if (c == '/') {
+      p++; var sb = new StringBuilder();
+      while (p < b.Length && !EWs(b[p]) && !EDelim(b[p])) {
+        if (b[p] == '#' && p + 2 < b.Length) { try { sb.Append((char)Convert.ToInt32(Encoding.ASCII.GetString(b, (int)p + 1, 2), 16)); p += 3; continue; } catch { } }
+        sb.Append((char)b[p]); p++;
+      }
+      return new PName(sb.ToString());
+    }
+    if (c == '(') {
+      p++; int nivel = 1; var o = new MemoryStream();
+      while (p < b.Length && nivel > 0) {
+        byte x = b[p++];
+        if (x == '\\' && p < b.Length) {
+          byte y = b[p++];
+          if (y == 'n') o.WriteByte(10); else if (y == 'r') o.WriteByte(13); else if (y == 't') o.WriteByte(9);
+          else if (y == 'b') o.WriteByte(8); else if (y == 'f') o.WriteByte(12);
+          else if (y >= '0' && y <= '7') {
+            int v = y - '0'; for (int k = 0; k < 2 && p < b.Length && b[p] >= '0' && b[p] <= '7'; k++) v = v * 8 + (b[p++] - '0');
+            o.WriteByte((byte)v);
+          } else if (y == '\r') { if (p < b.Length && b[p] == '\n') p++; }
+          else if (y == '\n') { }
+          else o.WriteByte(y);
+          continue;
+        }
+        if (x == '(') nivel++;
+        else if (x == ')') { nivel--; if (nivel == 0) break; }
+        o.WriteByte(x);
+      }
+      return o.ToArray();
+    }
+    if (c == '<') {
+      p++; long ini = p; while (p < b.Length && b[p] != '>') p++;
+      var hx = new byte[p - ini]; Buffer.BlockCopy(b, (int)ini, hx, 0, hx.Length); p++;
+      return Hex(hx);
+    }
+    if ((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.') {
+      long ini = p; p++;
+      while (p < b.Length && ((b[p] >= '0' && b[p] <= '9') || b[p] == '.')) p++;
+      string t = Encoding.ASCII.GetString(b, (int)ini, (int)(p - ini));
+      double v; if (!double.TryParse(t, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v)) v = 0;
+      // 'n g R' -> referencia
+      if (t.IndexOf('.') < 0 && c != '-' && c != '+') {
+        long q = p; Ws(b, ref q); long q0 = q;
+        while (q < b.Length && b[q] >= '0' && b[q] <= '9') q++;
+        if (q > q0) {
+          long q2 = q; Ws(b, ref q2);
+          if (q2 < b.Length && b[q2] == 'R' && (q2 + 1 >= b.Length || EWs(b[q2 + 1]) || EDelim(b[q2 + 1]))) { p = q2 + 1; return new PRef((int)v); }
+        }
+      }
+      return v;
+    }
+    // palavra-chave
+    {
+      long ini = p;
+      while (p < b.Length && !EWs(b[p]) && !EDelim(b[p])) p++;
+      if (p == ini) { p++; return null; }
+      string t = Encoding.ASCII.GetString(b, (int)ini, (int)(p - ini));
+      if (t == "true") return true; if (t == "false") return false; if (t == "null") return null;
+      return new PName("@" + t);
+    }
+  }
+}
+'@
+  $script:TemPdf = $true
+} catch { }
+$JSX_AI = @'
+(function () {
+  var P = __CFG__;
+  var antes = app.userInteractionLevel;
+  app.userInteractionLevel = UserInteractionLevel.DONTDISPLAYALERTS;
+  try {
+    var f = new File(P.ai), doc = null, i;
+    for (i = 0; i < app.documents.length; i++) {
+      try { if (app.documents[i].fullName.fsName.toLowerCase() == f.fsName.toLowerCase()) { doc = app.documents[i]; break; } } catch (e) { }
+    }
+    if (!doc) doc = app.open(f);
+    app.activeDocument = doc;
+    var ab = doc.artboards[0].artboardRect;   // [esq, topo, dir, baixo]
+    var w = ab[2] - ab[0], h = ab[1] - ab[3];
+    var maxR = -1e9, minB = 1e9;
+    for (i = 0; i < doc.artboards.length; i++) { var r = doc.artboards[i].artboardRect; if (r[2] > maxR) maxR = r[2]; if (r[3] < minB) minB = r[3]; }
+    var dx = maxR + 72 - ab[0], dy = 0;
+    if (ab[2] + dx > 7900) { dx = 0; dy = (minB - 72) - ab[1]; }   // nao cabe a direita: vai para baixo
+    var nova = doc.artboards.add([ab[0] + dx, ab[1] + dy, ab[2] + dx, ab[3] + dy]);
+    try { nova.name = 'EasyScan'; } catch (e) { }
+
+    function cruza(it) {
+      var b; try { b = it.visibleBounds; } catch (e) { return false; }
+      return b[0] < ab[2] && b[2] > ab[0] && b[1] > ab[3] && b[3] < ab[1];
+    }
+    var copias = [];
+    function copiarCamada(lay) {
+      var tranc = lay.locked, vis = lay.visible;
+      try { lay.locked = false; lay.visible = true; } catch (e) { }
+      var orig = [], k;
+      for (k = 0; k < lay.pageItems.length; k++) orig.push(lay.pageItems[k]);
+      for (k = 0; k < orig.length; k++) {
+        var it = orig[k];
+        if (!cruza(it)) continue;
+        var tr = false; try { tr = it.locked; it.locked = false; } catch (e) { }
+        try { var d = it.duplicate(); d.translate(dx, dy); copias.push(d); } catch (e) { }
+        try { it.locked = tr; } catch (e) { }
+      }
+      for (k = 0; k < lay.layers.length; k++) copiarCamada(lay.layers[k]);
+      try { lay.visible = vis; lay.locked = tranc; } catch (e) { }
+    }
+    var camadas = [];
+    for (i = 0; i < doc.layers.length; i++) camadas.push(doc.layers[i]);
+    for (i = 0; i < camadas.length; i++) copiarCamada(camadas[i]);
+
+    var rasters = [];
+    function juntar(it) {
+      if (it.typename == 'RasterItem') rasters.push(it);
+      else if (it.typename == 'GroupItem') { for (var k = 0; k < it.pageItems.length; k++) juntar(it.pageItems[k]); }
+    }
+    for (i = 0; i < copias.length; i++) juntar(copias[i]);
+
+    var usados = {}, feitos = 0;
+    for (i = 0; i < rasters.length; i++) {
+      var r = rasters[i], rw = r.width, rh = r.height;
+      if (!(rw > 0 && rh > 0)) continue;
+      var lr = Math.log(rw / rh), melhor = -1, dif = 1e9;
+      for (var t = 0; t < P.tifs.length; t++) {
+        if (usados[t]) continue;
+        var lt = Math.log(P.tifs[t].w / P.tifs[t].h);
+        var dd = Math.min(Math.abs(lr - lt), Math.abs(lr + lt));
+        if (dd < dif) { dif = dd; melhor = t; }
+      }
+      if (melhor < 0 || dif > 0.06) continue;
+      usados[melhor] = true;
+      try {
+        var pl = r.parent.placedItems.add();
+        pl.file = new File(P.tifs[melhor].f);
+        pl.width = rw; pl.height = rh; pl.position = r.position;
+        pl.move(r, ElementPlacement.PLACEBEFORE);
+        r.remove();
+        feitos++;
+      } catch (e) { }
+    }
+    return 'OK ' + feitos + ' de ' + rasters.length;
+  } catch (e) {
+    return 'ERRO ' + e;
+  } finally {
+    app.userInteractionLevel = antes;
+  }
+})();
+'@
 
 # ------------------------------------------------------------------ configuracao (fica neste PC, nao na pasta partilhada)
 function Ler-Config {
@@ -676,6 +1372,10 @@ function Verificar-Atualizacao {
     if (-not $nova) { Log-Update "ok - ja esta na versao $EsVersao (remota $remota)"; return }
     $novoPs = $wc.DownloadString($base + '/EasyScan.ps1')
     if ($novoPs.Length -lt 2000 -or $novoPs -notmatch 'EasyScan') { return }   # seguranca: tem de parecer o programa
+    # seguranca: so aceita a versao nova se o PowerShell a conseguir ler sem erros (senao fica com a atual)
+    $tkU = $null; $erU = $null
+    try { [void][System.Management.Automation.Language.Parser]::ParseInput($novoPs.TrimStart([char]0xFEFF), [ref]$tkU, [ref]$erU) } catch { }
+    if ($erU -and @($erU).Count -gt 0) { Log-Update "recusada a versao $remota (tem erros: $(@($erU)[0].Message))"; return }
     $tmpPs = (Join-Path $Aqui 'EasyScan.ps1') + '.new'
     [IO.File]::WriteAllText($tmpPs, $novoPs, (New-Object Text.UTF8Encoding $true))
     # tenta tambem o script do Corel (opcional)
@@ -1067,7 +1767,7 @@ function Imagem-Base64([string]$png) {
 function Analisar-Imagem([string]$png) {
   $key = $script:Cfg.anthropicKey; if (-not $key) { $key = $env:ANTHROPIC_API_KEY }
   if (-not $key) { return $null }
-  $pedido = 'Esta imagem foi extraida de um ficheiro de design grafico (CorelDRAW). Responde APENAS com JSON, sem mais nada: ' +
+  $pedido = 'Esta imagem foi extraida de um ficheiro de design grafico (CorelDRAW, Illustrator ou PDF). Responde APENAS com JSON, sem mais nada: ' +
             '{"nome": "nome curto do que a imagem mostra, 2 a 4 palavras em portugues, minusculas, sem acentos, separadas por _", ' +
             '"tipo": "foto" ou "grafico" ou "texto"}. Usa "texto" quando o importante da imagem e texto legivel ' +
             '(letras, palavras, numeros, logotipos com palavras); "grafico" para ilustracoes, icones e desenhos; "foto" para fotografias.'
@@ -1509,6 +2209,25 @@ function Mostrar-Comparacao([string]$orig, $resultados, [string]$pre, [string]$n
 # ------------------------------------------------------------------ trabalho principal
 $ExtImagem = @('.jpg', '.jpeg', '.png', '.tif', '.tiff', '.bmp')
 function E-Imagem([string]$f) { return $ExtImagem -contains [IO.Path]::GetExtension($f).ToLower() }
+function E-Pdf([string]$f) { return @('.ai', '.pdf') -contains [IO.Path]::GetExtension($f).ToLower() }
+function Tem-Illustrator { try { return ($null -ne [Type]::GetTypeFromProgID('Illustrator.Application')) } catch { return $false } }
+# coloca os TIFF numa prancheta nova do .ai (o Illustrator abre sozinho; a prancheta original fica igual)
+function Colocar-Illustrator([string]$ai, [string]$pasta, $pares, [string]$tmp) {
+  if (-not (Tem-Illustrator)) { Log '  (Colocar no Illustrator: o Illustrator nao esta instalado neste computador.)'; return }
+  $lst = @(foreach ($pp in $pares) { $a = ([string]$pp) -split ';'; $wh = $a[0] -split 'x'; @{ w = [int]$wh[0]; h = [int]$wh[1]; f = (Join-Path $pasta $a[2]) } })
+  $cfg = @{ ai = $ai; tifs = $lst } | ConvertTo-Json -Depth 4 -Compress
+  $fj = Join-Path $tmp 'ai.jsx'; [IO.File]::WriteAllText($fj, $JSX_AI.Replace('__CFG__', $cfg), (New-Object Text.UTF8Encoding $true))
+  $fo = Join-Path $tmp 'ai.txt'; $fp = Join-Path $tmp 'ai.ps1'
+  $hp = 'param($j, $o)' + "`r`n" + 'try { $app = New-Object -ComObject Illustrator.Application; try { $r = $app.DoJavaScriptFile($j) } catch { $r = $app.DoJavaScript([IO.File]::ReadAllText($j)) }; [IO.File]::WriteAllText($o, [string]$r) } catch { [IO.File]::WriteAllText($o, (''ERRO '' + $_.Exception.Message)) }'
+  [IO.File]::WriteAllText($fp, $hp)
+  Log '  A colocar as imagens numa prancheta nova do Illustrator (pode demorar a abrir)...'
+  $pa = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$fp`"", "`"$fj`"", "`"$fo`"") -WindowStyle Hidden -PassThru
+  $fim = [DateTime]::UtcNow.AddMinutes(6)
+  while (-not $pa.HasExited -and [DateTime]::UtcNow -lt $fim) { Esperar 300 }
+  $r = ''; if (Test-Path -LiteralPath $fo) { $r = [IO.File]::ReadAllText($fo).Trim() }
+  if ($r -match '^OK (\d+) de (\d+)') { Log ("  Prancheta 'EasyScan' criada com {0} de {1} imagens trocadas. Veja no Illustrator e guarde (Ctrl+S) se estiver bem." -f $Matches[1], $Matches[2]) }
+  elseif ($r) { Log "  (Colocar no Illustrator falhou: $r)" } else { Log '  (Colocar no Illustrator: o Illustrator nao respondeu.)' }
+}
 # JPEG/PNG/TIFF solto -> PNG temporario com o mesmo nome que o extrator do Corel usa (bitmap_01_LxA.png)
 function Imagem-Para-Png([string]$src, [string]$dir) {
   New-Item -ItemType Directory -Force $dir | Out-Null
@@ -1543,11 +2262,24 @@ function Tratar-Cdr([string]$cdr, [string]$destino, [string]$motor, [bool]$forca
   $pasta = Join-Path $destino $sub
   try {
     Log "--- $nomeCdr"
-    $bmpDir = Join-Path $tmp 'bitmaps'; $nomeBase = ''
+    $bmpDir = Join-Path $tmp 'bitmaps'; $nomeBase = ''; $ePdf = $false
     if (E-Imagem $cdr) {
       # imagem solta (JPEG, PNG...): um so bitmap, nome por defeito = nome do ficheiro
       [void](Imagem-Para-Png $cdr $bmpDir)
       $nomeBase = Limpar-Nome ([IO.Path]::GetFileNameWithoutExtension($cdr)); if (-not $nomeBase) { $nomeBase = 'imagem' }
+    } elseif (E-Pdf $cdr) {
+      # PDF ou Illustrator (.ai compativel com PDF): tira as imagens incorporadas
+      if (-not $script:TemPdf) { throw 'Este computador nao conseguiu preparar a leitura de PDF / Illustrator.' }
+      $ePdf = $true
+      [PdfImg]::Iniciar($cdr, $bmpDir)
+      while (-not [PdfImg]::Pronto) { Esperar 200 }
+      $er = [PdfImg]::Erro
+      if ($er -eq 'SEMPDF') { throw 'Este .ai foi gravado sem a opcao "Criar ficheiro compativel com PDF". Abra-o no Illustrator e grave de novo com essa opcao ligada.' }
+      if ($er -eq 'PROTEGIDO') { throw 'Este PDF esta protegido com senha.' }
+      if ($er) { throw "Nao consegui ler o ficheiro: $er" }
+      $extra = @(); if ([PdfImg]::Cmyk) { $extra += "$([PdfImg]::Cmyk) em CMYK, passadas a RGB" }; if ([PdfImg]::Ignoradas) { $extra += "$([PdfImg]::Ignoradas) num formato que nao consigo ler" }
+      Log ("Encontrei {0} imagens" -f [PdfImg]::Total + $(if ($extra.Count) { ' (' + ($extra -join ', ') + ')' } else { '' }))
+      if ([PdfImg]::Total -eq 0) { Log 'Este ficheiro nao tem imagens para melhorar.'; return $res }
     } else {
     $copia = Join-Path $tmp 'copia.zip'
     Copy-Item -LiteralPath $cdr -Destination $copia
@@ -1568,7 +2300,7 @@ function Tratar-Cdr([string]$cdr, [string]$destino, [string]$motor, [bool]$forca
     }
     $pngs = @(Get-ChildItem -LiteralPath $bmpDir -Filter 'bitmap_*.png' -ErrorAction SilentlyContinue | Sort-Object Name)
     $cmyk = @(Get-ChildItem -LiteralPath $bmpDir -Filter 'bitmap_*_CMYK.tif' -ErrorAction SilentlyContinue)
-    if (-not $nomeBase) { Log ("Encontrei {0} bitmaps RGB" -f $pngs.Count + $(if ($cmyk.Count) { " e $($cmyk.Count) CMYK (ficam como estao no Corel)" } else { '' })) }
+    if (-not $nomeBase -and -not $ePdf) { Log ("Encontrei {0} bitmaps RGB" -f $pngs.Count + $(if ($cmyk.Count) { " e $($cmyk.Count) CMYK (ficam como estao no Corel)" } else { '' })) }
     $res.mantidos += $cmyk.Count
 
     $i = 0
@@ -1604,7 +2336,7 @@ function Tratar-Cdr([string]$cdr, [string]$destino, [string]$motor, [bool]$forca
             $pre = @($resultados.Keys)[0]
             $sel = Mostrar-Comparacao $f.FullName $resultados $pre $nome $tag $tipo $lista $w $h $tmp $nn $gerados
             if ($sel.acao -eq 'parar') { $script:Parar = $true; throw 'Parado pelo utilizador.' }
-            if ($sel.acao -ne 'gravar') { Log '  saltada (fica o original no Corel).'; $res.mantidos++; continue }
+            if ($sel.acao -ne 'gravar') { Log '  saltada (fica a original no ficheiro).'; $res.mantidos++; continue }
             if ($sel.nome) { $nome = $sel.nome }
             if ($sel.todas) { $script:ModeloFixo = $sel.modelo; Log "  a partir daqui usa sempre $(Rotulo $sel.modelo)." }
             $escolhido = $resultados[$sel.modelo]
@@ -1632,7 +2364,10 @@ function Tratar-Cdr([string]$cdr, [string]$destino, [string]$motor, [bool]$forca
     }
     Progresso 100
     # colocar os TIFF numa pagina 2 do CorelDRAW (como o plugin antigo)
-    if ($colocarCorel -and -not $nomeBase -and $pares.Count -gt 0) {
+    if ($colocarCorel -and $pares.Count -gt 0 -and [IO.Path]::GetExtension($cdr).ToLower() -eq '.ai') {
+      try { Colocar-Illustrator $cdr $res.pasta $pares $tmp } catch { if ($script:Parar) { throw }; Log "  (Colocar no Illustrator falhou: $($_.Exception.Message))" }
+    }
+    elseif ($colocarCorel -and -not $nomeBase -and -not $ePdf -and $pares.Count -gt 0) {
       if ($script:Formato -ne 'tif') {
         Log '  (Colocar no Corel: so funciona com TIFF - ignorado.)'
       } elseif (-not (Test-Path -LiteralPath $CorelVbs)) {
@@ -1658,7 +2393,7 @@ function Tratar-Cdr([string]$cdr, [string]$destino, [string]$motor, [bool]$forca
 
 function Iniciar {
   if ($script:Ocupado) { return }
-  if ($script:Fila.Count -eq 0) { [void][EasyBox]::Show('Arraste primeiro um ficheiro .cdr ou uma imagem para a janela.', 'EasyScan'); return }
+  if ($script:Fila.Count -eq 0) { [void][EasyBox]::Show('Arraste primeiro um ficheiro (CorelDRAW, Illustrator, PDF ou imagem) para a janela.', 'EasyScan'); return }
   $destino = $txtDestino.Text.Trim().Trim('"')
   if (-not $destino) { [void][EasyBox]::Show('Escreva a pasta onde gravar os TIFF.', 'EasyScan'); $txtDestino.Focus(); return }
   try { New-Item -ItemType Directory -Force $destino | Out-Null } catch { [void][EasyBox]::Show("Nao consigo criar a pasta:`n$destino", 'EasyScan'); return }
@@ -1684,7 +2419,7 @@ function Iniciar {
     }
     Log ("CONCLUIDO: {0} TIFF gravados, {1} mantidos, {2} com erro." -f $tot.ok, $tot.mantidos, $tot.erros)
     foreach ($pa in $pastas) { Start-Process explorer.exe "`"$pa`"" }
-    $script:Fila.Clear(); $drop.Textos('Arrasta para aqui o CorelDRAW ou imagens', '(.cdr  .jpg  .png  .tif)  ou clica para escolher')
+    $script:Fila.Clear(); $drop.Textos('Arrasta para aqui CorelDRAW, Illustrator, PDF ou imagens', '(.cdr  .ai  .pdf  .jpg  .png  .tif)  ou clica para escolher')
   } catch {
     Log "PARADO: $($_.Exception.Message)"
   } finally {
@@ -1696,11 +2431,11 @@ function Iniciar {
 }
 
 # 'Colocar os TIFF no CorelDRAW' so faz sentido (e so fica ativo) quando ha um .cdr na lista
-function Tem-Cdr { return (@($script:Fila | Where-Object { ([string]$_).ToLower().EndsWith('.cdr') }).Count -gt 0) }
+function Tem-Cdr { return (@($script:Fila | Where-Object { $e = ([string]$_).ToLower(); $e.EndsWith('.cdr') -or $e.EndsWith('.ai') }).Count -gt 0) }
 function Ver-Corel { try { $chkCorel.Enabled = (-not $script:Ocupado) -and (Tem-Cdr) } catch { } }
 function Juntar-Ficheiros([string[]]$lista) {
   foreach ($f in $lista) {
-    if ($f -and ($f.ToLower().EndsWith('.cdr') -or (E-Imagem $f)) -and (Test-Path -LiteralPath $f) -and -not $script:Fila.Contains($f)) { [void]$script:Fila.Add($f) }
+    if ($f -and ($f.ToLower().EndsWith('.cdr') -or (E-Pdf $f) -or (E-Imagem $f)) -and (Test-Path -LiteralPath $f) -and -not $script:Fila.Contains($f)) { [void]$script:Fila.Add($f) }
   }
   if ($script:Fila.Count -eq 1) { $drop.Textos([IO.Path]::GetFileName($script:Fila[0]), 'pronto - carregue em MELHORAR') }
   elseif ($script:Fila.Count -gt 1) { $drop.Textos("$($script:Fila.Count) ficheiros", 'prontos - carregue em MELHORAR') }
@@ -1896,10 +2631,10 @@ $chkYce.Location = New-Object Drawing.Point ($M + 2), (404 + $dy); $chkYce.BackC
 if ((-not $script:MostrarZenit) -or (-not (Es-Admin))) { $chkYce.Checked = $false; $chkYce.Visible = $false }
 $chkTexto = New-Object Windows.Forms.CheckBox; $chkTexto.Text = 'Tratar todas as imagens como texto'; $chkTexto.AutoSize = $true
 $chkTexto.Location = New-Object Drawing.Point ($M + 2), (426 + $dy); $chkTexto.BackColor = [Drawing.Color]::Transparent
-$chkCorel = New-Object Windows.Forms.CheckBox; $chkCorel.Text = 'Colocar os TIFF no CorelDRAW (pagina 2)'; $chkCorel.AutoSize = $true
+$chkCorel = New-Object Windows.Forms.CheckBox; $chkCorel.Text = 'Colocar os TIFF no CorelDRAW / Illustrator (pagina 2)'; $chkCorel.AutoSize = $true
 $chkCorel.Location = New-Object Drawing.Point ($M + 2), (448 + $dy); $chkCorel.BackColor = [Drawing.Color]::Transparent
 if ((-not $script:MostrarZenit) -or (-not (Es-Admin))) { $chkTexto.Top = 411 + $dy; $chkCorel.Top = 444 + $dy }   # sem a linha do ZENIT: espaco distribuido
-$tip.SetToolTip($chkCorel, 'No fim, cria uma pagina 2 no .cdr aberto com os TIFF no lugar dos bitmaps (a pagina 1 fica igual). So com TIFF.')
+$tip.SetToolTip($chkCorel, 'No fim, cria uma pagina 2 no .cdr (ou uma prancheta nova no .ai) com os TIFF no lugar das imagens. A original fica igual.')
 
 $btnIniciar = New-Object EasyButton; $btnIniciar.SetEstilo(3); $btnIniciar.Text = 'MELHORAR'
 $btnIniciar.Font = New-Object Drawing.Font 'Segoe UI', 11, ([Drawing.FontStyle]::Bold)
@@ -1960,10 +2695,10 @@ $drop.Add_DragDrop({ param($s, $e)
   $drop.SetQuente($false)
   $l = [string[]]$e.Data.GetData([Windows.Forms.DataFormats]::FileDrop)
   $antes = $script:Fila.Count; Juntar-Ficheiros $l
-  if ($script:Fila.Count -eq $antes) { Log 'So aceito ficheiros .cdr, .jpg, .png, .tif ou .bmp.' } })
+  if ($script:Fila.Count -eq $antes) { Log 'So aceito ficheiros .cdr, .ai, .pdf, .jpg, .png, .tif ou .bmp.' } })
 $drop.Add_Click({
   if ($script:Ocupado) { return }
-  $d = New-Object Windows.Forms.OpenFileDialog; $d.Filter = 'CorelDRAW e imagens|*.cdr;*.jpg;*.jpeg;*.png;*.tif;*.tiff;*.bmp|CorelDRAW (*.cdr)|*.cdr|Imagens|*.jpg;*.jpeg;*.png;*.tif;*.tiff;*.bmp'; $d.Multiselect = $true
+  $d = New-Object Windows.Forms.OpenFileDialog; $d.Filter = 'CorelDRAW, Illustrator, PDF e imagens|*.cdr;*.ai;*.pdf;*.jpg;*.jpeg;*.png;*.tif;*.tiff;*.bmp|CorelDRAW (*.cdr)|*.cdr|Illustrator (*.ai)|*.ai|PDF (*.pdf)|*.pdf|Imagens|*.jpg;*.jpeg;*.png;*.tif;*.tiff;*.bmp'; $d.Multiselect = $true
   if ($d.ShowDialog($form) -eq 'OK') { Juntar-Ficheiros $d.FileNames } })
 $btnPasta.Add_Click({
   $d = New-Object Windows.Forms.FolderBrowserDialog; $d.Description = 'Pasta onde gravar os TIFF'
@@ -1999,7 +2734,7 @@ try {
   # icone permanente na propria pasta do EasyScan (ve-se no Explorador e no Ambiente de trabalho)
   $ini = Join-Path $Aqui 'desktop.ini'
   if (-not (Test-Path -LiteralPath $ini)) {
-    Set-Content -LiteralPath $ini -Encoding Unicode -Value "[.ShellClassInfo]`r`nIconResource=EasyScan.ico,0`r`nInfoTip=EasyScan - melhorar imagens do CorelDRAW`r`n"
+    Set-Content -LiteralPath $ini -Encoding Unicode -Value "[.ShellClassInfo]`r`nIconResource=EasyScan.ico,0`r`nInfoTip=EasyScan - melhorar imagens do CorelDRAW, Illustrator e PDF`r`n"
     (Get-Item -LiteralPath $ini -Force).Attributes = 'Hidden, System, Archive'
     $di = Get-Item -LiteralPath $Aqui -Force; $di.Attributes = $di.Attributes -bor [IO.FileAttributes]::ReadOnly
     (Get-Item -LiteralPath $IcoFile -Force).Attributes = 'Hidden, Archive'
@@ -2017,14 +2752,14 @@ try {
     $atalho = $sh.CreateShortcut($lnk)
     if (-not (Test-Path -LiteralPath $lnk) -or $atalho.TargetPath -ne $alvo -or $atalho.Arguments -ne $args) {
       $atalho.TargetPath = $alvo; $atalho.Arguments = $args; $atalho.WorkingDirectory = $Aqui
-      $atalho.IconLocation = "$IcoFile,0"; $atalho.Description = 'EasyScan - melhorar imagens do CorelDRAW'
+      $atalho.IconLocation = "$IcoFile,0"; $atalho.Description = 'EasyScan - melhorar imagens do CorelDRAW, Illustrator e PDF'
       $atalho.Save()
     }
   }
 } catch { Log "Aviso (icone/atalho): $($_.Exception.Message)" }
 
 if ($Ficheiros) { Juntar-Ficheiros $Ficheiros }
-Log 'Arraste um .cdr ou imagens (JPG, PNG, TIF), confirme a pasta e carregue em MELHORAR.'
+Log 'Arraste um .cdr, .ai, .pdf ou imagens (JPG, PNG, TIF), confirme a pasta e carregue em MELHORAR.'
 try { [void]$form.ShowDialog() }
 catch {
   $m = $_.Exception.ToString(); try { Add-Content -LiteralPath $LogFile -Value $m } catch { }
