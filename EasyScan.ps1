@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '2.6'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '2.7'   # numero da versao (para a atualizacao automatica)
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288 } catch { }
@@ -522,7 +522,7 @@ function Versao-Maior([string]$a, [string]$b) {
 function Log-Update([string]$t) { try { New-Item -ItemType Directory -Force $CfgDir | Out-Null; [IO.File]::AppendAllText((Join-Path $CfgDir 'update.log'), ((Get-Date).ToString('yyyy-MM-dd HH:mm:ss') + '  ' + $t + [Environment]::NewLine)) } catch { } }
 function Verificar-Atualizacao {
   $base = $script:Cfg.updateUrl
-  if (-not $base) { return }
+  if (-not $base) { $base = 'https://raw.githubusercontent.com/producaopointpear-cloud/easyscan-updates/main' }
   $base = $base.TrimEnd('/')
   try {
     $wc = New-Object Net.WebClient; $wc.Encoding = [Text.Encoding]::UTF8
