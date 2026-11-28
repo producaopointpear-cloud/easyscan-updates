@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '2.9'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '3.0'   # numero da versao (para a atualizacao automatica)
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288 } catch { }
@@ -182,6 +182,26 @@ public class EasyDrop : Control {
 }
 
 // Barra de progresso cinzento claro com enchimento amarelo
+// Aviso pequeno com o design EasyScan (cinzento claro, cantos redondos, sombra, logotipo)
+public class EasyAviso : Form {
+  public EasyAviso(string titulo, string sub) {
+    FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.CenterScreen; ShowInTaskbar = false; TopMost = true;
+    Size = new Size(300, 196); BackColor = Color.FromArgb(240, 240, 240); DoubleBuffered = true;
+    var lg = new EasyLogo(); lg.Location = new Point((300 - 74) / 2 + 3, 24); Controls.Add(lg);
+    var t = new Label(); t.Text = titulo; t.Font = new Font("Segoe UI", 15, FontStyle.Bold); t.AutoSize = false; t.TextAlign = ContentAlignment.MiddleCenter;
+    t.Size = new Size(300, 32); t.Location = new Point(0, 104); t.BackColor = Color.Transparent; Controls.Add(t);
+    var v = new Label(); v.Text = sub; v.Font = new Font("Segoe UI", 10); v.ForeColor = Color.FromArgb(90, 90, 90); v.AutoSize = false; v.TextAlign = ContentAlignment.MiddleCenter;
+    v.Size = new Size(300, 24); v.Location = new Point(0, 140); v.BackColor = Color.Transparent; Controls.Add(v);
+    var tm = new System.Windows.Forms.Timer(); tm.Interval = 2800; tm.Tick += delegate { tm.Stop(); Close(); }; tm.Start();
+    Click += delegate { Close(); }; t.Click += delegate { Close(); }; v.Click += delegate { Close(); }; lg.Click += delegate { Close(); };
+  }
+  protected override CreateParams CreateParams { get { var cp = base.CreateParams; cp.ClassStyle |= 0x20000; return cp; } }   // sombra
+  protected override void OnResize(EventArgs e) {
+    base.OnResize(e);
+    using (var p = ES.Round(new RectangleF(0, 0, Width, Height), 16)) Region = new Region(p);
+  }
+}
+
 public class EasyCaixa : Panel {
   public EasyCaixa() { BackColor = Color.White; DoubleBuffered = true; }
   protected override void OnResize(EventArgs e) {
@@ -583,13 +603,25 @@ function Verificar-Atualizacao {
     Copy-Item -LiteralPath $tmpPs -Destination (Join-Path $Aqui 'EasyScan.ps1') -Force
     Remove-Item -LiteralPath $tmpPs -Force -ErrorAction SilentlyContinue
     Log-Update "atualizado de $EsVersao para $remota"
-    [void][Windows.Forms.MessageBox]::Show("Atualizado para a versao $remota. O programa vai reabrir.", 'EasyScan', 'OK', 'Information')
+    # sem caixa do Windows: a versao nova mostra o aviso 'Atualizado' com o design EasyScan ao abrir
     $wsc = Join-Path $env:WINDIR 'System32\wscript.exe'
     Start-Process -FilePath $wsc -ArgumentList ('"' + (Join-Path $Aqui 'EasyScan.vbs') + '"')
     [Environment]::Exit(0)
   } catch { Log-Update "falha: $($_.Exception.Message)" }   # sem internet ou link errado: nao bloqueia, segue normal
 }
 try { Verificar-Atualizacao } catch { }
+# aviso 'Atualizado' (design EasyScan) na primeira vez que esta versao abre depois de uma atualizacao
+try {
+  $marcaVer = Join-Path $CfgDir 'versao.txt'
+  $vAnt = ''; if (Test-Path -LiteralPath $marcaVer) { $vAnt = ([IO.File]::ReadAllText($marcaVer)).Trim() }
+  if ($vAnt -ne $EsVersao) {
+    New-Item -ItemType Directory -Force $CfgDir | Out-Null; [IO.File]::WriteAllText($marcaVer, $EsVersao)
+    $acabou = $false
+    if ($vAnt) { $acabou = $true }
+    else { $ul = Join-Path $CfgDir 'update.log'; if (Test-Path -LiteralPath $ul) { $ult = @(Get-Content -LiteralPath $ul -Tail 1); if ($ult.Count -and $ult[0] -match 'atualizado de') { $acabou = $true } } }
+    if ($acabou) { $av = New-Object EasyAviso 'Atualizado', ('Vers' + [char]0x00E3 + "o $EsVersao"); [void]$av.ShowDialog(); $av.Dispose() }
+  }
+} catch { }
 if ($script:Cfg.motor -eq 'upscayl') { $script:Cfg.motor = 'auto' }
 if ($script:Cfg.formato -notin @('tif', 'png', 'jpg')) { $script:Cfg.formato = 'tif' }
 $script:ModeloFixo = $null
