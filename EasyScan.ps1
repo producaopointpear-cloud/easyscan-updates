@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '2.4'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '2.5'   # numero da versao (para a atualizacao automatica)
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288 } catch { }
@@ -490,11 +490,13 @@ public class Cdp : IDisposable {
 # ------------------------------------------------------------------ configuracao (fica neste PC, nao na pasta partilhada)
 function Ler-Config {
   $c = [ordered]@{ destino = ''; motor = 'auto'; formato = 'tif'; preview = 'True'; youcamCmp = 'False'; anthropicKey = ''; modelo = 'claude-haiku-5-5'; chrome = ''; tgToken = ''; tgChat = ''; tgAviso = 'False'; tgGate = 'False'; tgMensagem = 'Autoriza abrir o EasyScan?'; tgNome = ''; updateUrl = '' }
-  $src = $CfgFile
-  if (-not (Test-Path -LiteralPath $src)) { $b = Join-Path $Aqui 'config.json'; if (Test-Path -LiteralPath $b) { $src = $b } }
-  if (Test-Path -LiteralPath $src) {
-    try { $j = Get-Content -Raw -LiteralPath $src -Encoding UTF8 | ConvertFrom-Json
-          foreach ($k in @($c.Keys)) { if ($null -ne $j.$k -and "$($j.$k)" -ne '') { $c[$k] = "$($j.$k)" } } } catch { }
+  # le o config da pasta primeiro (traz a chave e o updateUrl) e depois o de AppData por cima;
+  # so sobrepoe valores preenchidos, por isso um AppData antigo com campos vazios nao apaga a chave boa
+  foreach ($src in @((Join-Path $Aqui 'config.json'), $CfgFile)) {
+    if ($src -and (Test-Path -LiteralPath $src)) {
+      try { $j = Get-Content -Raw -LiteralPath $src -Encoding UTF8 | ConvertFrom-Json
+            foreach ($k in @($c.Keys)) { if ($null -ne $j.$k -and "$($j.$k)" -ne '') { $c[$k] = "$($j.$k)" } } } catch { }
+    }
   }
   return $c
 }
@@ -803,6 +805,7 @@ function Portao-Telegram {
 
 # ------------------------------------------------------------------ utilitarios
 $script:Ocupado = $false; $script:Parar = $false; $script:Fila = New-Object System.Collections.ArrayList
+$script:MotorIaMau = $false   # fica $true quando a placa grafica nao aguenta a IA (passa a usar NITIDO direto)
 
 function Log([string]$t) {
   $linha = (Get-Date -Format 'HH:mm:ss') + '  ' + $t
@@ -1129,6 +1132,9 @@ function Correr-Motor([string]$k, [string]$png, [string]$tipo, [int]$w, [int]$h,
     $out = Join-Path $tmp ('r_{0}_nitido.png' -f $nn)
     Redim-Png $png $out $finalLong
     $como = 'NITIDO'
+  } elseif ($script:MotorIaMau) {
+    # ja se viu nesta sessao que a placa nao aguenta a IA: vai direto ao NITIDO, sem esperar
+    $out = Join-Path $tmp ('r_{0}_nitido.png' -f $nn); Redim-Png $png $out $finalLong; $como = 'NITIDO'
   } else {
     $src = $png; $srcLado = $lado
     if ($lado -gt $Max4K) { $src = Join-Path $tmp ('in_{0}.png' -f $nn); Redim-Png $png $src $Max4K; $srcLado = $Max4K }
@@ -1140,6 +1146,7 @@ function Correr-Motor([string]$k, [string]$png, [string]$tipo, [int]$w, [int]$h,
       if (Imagem-Preta $out) { throw 'A placa grafica devolveu a imagem a preto.' }
     } catch {
       if ($script:Parar) { throw }   # foi o utilizador a parar: nao continua
+      $script:MotorIaMau = $true   # esta placa nao aguenta a IA: as proximas vao direto ao NITIDO
       # placa grafica nao aguenta o modo IA, saiu a preto ou demorou demais: usar NITIDO, sem IA
       Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
       Redim-Png $png $out $finalLong
