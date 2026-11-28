@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '4.5'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '4.6'   # numero da versao (para a atualizacao automatica)
 $EsProxy   = 'https://www.graphicproducerprinter.pt/api'   # servidor: nomes por IA e Telegram sem chaves no PC do cliente
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
@@ -1467,6 +1467,8 @@ $EsInstDir = Join-Path $env:LOCALAPPDATA 'Programs\EasyScan'
 if (-not (Es-Admin)) {
   try {
     $aquiN = [IO.Path]::GetFullPath($Aqui).TrimEnd('\'); $instN = [IO.Path]::GetFullPath($EsInstDir).TrimEnd('\')
+    # instalado pelo EasyScan_Instalar.exe (C:\Programas\EasyScan): fica onde esta
+    if ((Test-Path -LiteralPath (Join-Path $Aqui 'instalado.txt'))) { $instN = $aquiN }
     if ($aquiN -ne $instN) {
       New-Item -ItemType Directory -Force $EsInstDir | Out-Null
       $fora = @('Claude outputs', 'desktop.ini', 'EasyScan.lnk')
