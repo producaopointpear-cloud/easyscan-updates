@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '3.5'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '3.6'   # numero da versao (para a atualizacao automatica)
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288 } catch { }
@@ -260,6 +260,25 @@ public class EasyMsgForm : Form {
   protected override void OnResize(EventArgs e) {
     base.OnResize(e);
     using (var p = ES.Round(new RectangleF(0, 0, Width, Height), 16)) Region = new Region(p);
+  }
+}
+
+// Cartao branco com cantos redondos e sombra suave (o painel inclui a margem da sombra)
+public class EasyCartao : Panel {
+  public int Sombra = 12;
+  public EasyCartao() {
+    SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer |
+             ControlStyles.SupportsTransparentBackColor | ControlStyles.ResizeRedraw, true);
+    BackColor = Color.Transparent;
+  }
+  protected override void OnPaint(PaintEventArgs e) {
+    var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; int s = Sombra;
+    for (int k = s; k >= 1; k--) {
+      int a = (int)(34.0 * (s - k + 1) / s / 2.2);
+      using (var b = new SolidBrush(Color.FromArgb(a, 0, 0, 0)))
+      using (var p = ES.Round(new RectangleF(s - k + 1, s - k + 4, Width - 2 * s + 2 * k - 2, Height - 2 * s + 2 * k - 6), 14 + k)) g.FillPath(b, p);
+    }
+    using (var p2 = ES.Round(new RectangleF(s, s, Width - 2 * s - 1, Height - 2 * s - 1), 14)) g.FillPath(Brushes.White, p2);
   }
 }
 
@@ -1418,7 +1437,7 @@ function Mostrar-Comparacao([string]$orig, $resultados, [string]$pre, [string]$n
   $ti = (Get-Culture).TextInfo
   $lD = New-Object Windows.Forms.Label; $lD.Text = 'Direita (depois)  -  clique para gerar/ver cada modo:'; $lD.AutoSize = $true; $lD.Font = $lE.Font
   $lD.Location = New-Object Drawing.Point ([int](($W - [Windows.Forms.TextRenderer]::MeasureText($lD.Text, $lD.Font).Width) / 2)), ($y0 - 4)
-  $nb = @($lista).Count; $bw = 110; $bgap = 6
+  $nb = @($lista).Count; $bw = 110; $bgap = 16
   $x = [int](($W - ($nb * $bw + ($nb - 1) * $bgap)) / 2); $i = 1
   foreach ($k in @($lista)) {
     $bt = New-Object EasyButton; $bt.SetEstilo(1); $bt.Text = "$i  " + $ti.ToTitleCase((Rotulo $k).ToLower()); $bt.Tag = $k
@@ -1436,26 +1455,28 @@ function Mostrar-Comparacao([string]$orig, $resultados, [string]$pre, [string]$n
   $chk = New-Object Windows.Forms.CheckBox; $chk.Visible = $false; $C.chk = $chk
 
   $fB = New-Object Drawing.Font 'Segoe UI', 10, ([Drawing.FontStyle]::Bold)
-  $xb = [int](($W - (170 + 110 + 100 + 170 + 3 * 12)) / 2); $yb = $y0 + 114
-  $bG = New-Object EasyButton; $bG.SetEstilo(2); $bG.Text = 'Gravar TIFF'; $bG.Font = $fB; $bG.Size = New-Object Drawing.Size 170, 44; $bG.Location = New-Object Drawing.Point ($xb + 416), $yb
-  $bS = New-Object EasyButton; $bS.SetEstilo(2); $bS.Text = 'Saltar'; $bS.Font = $fB; $bS.Size = New-Object Drawing.Size 110, 44; $bS.Location = New-Object Drawing.Point ($xb + 112), $yb
+  $xb = [int](($W - (170 + 110 + 100 + 170 + 3 * 20)) / 2); $yb = $y0 + 114
+  $bG = New-Object EasyButton; $bG.SetEstilo(2); $bG.Text = 'Gravar TIFF'; $bG.Font = $fB; $bG.Size = New-Object Drawing.Size 170, 44; $bG.Location = New-Object Drawing.Point ($xb + 440), $yb
+  $bS = New-Object EasyButton; $bS.SetEstilo(2); $bS.Text = 'Saltar'; $bS.Font = $fB; $bS.Size = New-Object Drawing.Size 110, 44; $bS.Location = New-Object Drawing.Point ($xb + 120), $yb
   $bP = New-Object EasyButton; $bP.SetEstilo(2); $bP.Text = 'Parar'; $bP.Font = $fB; $bP.Size = New-Object Drawing.Size 100, 44; $bP.Location = New-Object Drawing.Point $xb, $yb
-  $bT = New-Object EasyButton; $bT.SetEstilo(2); $bT.Text = 'Este em todas'; $bT.Font = $fB; $bT.Size = New-Object Drawing.Size 170, 44; $bT.Location = New-Object Drawing.Point ($xb + 234), $yb
+  $bT = New-Object EasyButton; $bT.SetEstilo(2); $bT.Text = 'Este em todas'; $bT.Font = $fB; $bT.Size = New-Object Drawing.Size 170, 44; $bT.Location = New-Object Drawing.Point ($xb + 250), $yb
   $bG.Add_Click({ Cmp-Fechar 'gravar' }); $bS.Add_Click({ Cmp-Fechar 'saltar' }); $bP.Add_Click({ Cmp-Fechar 'parar' })
   $bT.Add_Click({ $script:Cmp.chk.Checked = $true; Cmp-Fechar 'gravar' })
 
   # caixa 'Qualidade de saida' (direita) e atalhos (esquerda)
-  $qb = New-Object EasyCaixa
-  $qb.Size = New-Object Drawing.Size 250, 92; $qb.Location = New-Object Drawing.Point ([Math]::Min($W - 16 - 250, $xb + 586 + 30)), ($y0 + 60)
+  # cartao branco com sombra: encostado a direita, centrado na vertical da faixa de baixo
+  $qb = New-Object EasyCartao; $sm = $qb.Sombra
+  $qb.Size = New-Object Drawing.Size (250 + 2 * $sm), (92 + 2 * $sm); $qb.Location = New-Object Drawing.Point ($W - 16 - 250 - $sm), ($y0 + 79 - 46 - $sm)
   $qt = New-Object Windows.Forms.Label; $qt.Text = 'Qualidade de saida'; $qt.AutoSize = $false; $qt.TextAlign = 'MiddleCenter'
   $qt.Font = New-Object Drawing.Font 'Segoe UI', 9, ([Drawing.FontStyle]::Bold); $qt.BackColor = [Drawing.Color]::White
-  $qt.Size = New-Object Drawing.Size 246, 20; $qt.Location = New-Object Drawing.Point 2, 8
+  $qt.Size = New-Object Drawing.Size 246, 20; $qt.Location = New-Object Drawing.Point (2 + $sm), (8 + $sm)
   $info = New-Object Windows.Forms.Label; $info.AutoSize = $false; $info.TextAlign = 'MiddleCenter'; $info.Font = New-Object Drawing.Font 'Segoe UI', 9, ([Drawing.FontStyle]::Bold)
-  $info.Size = New-Object Drawing.Size 244, 58; $info.Location = New-Object Drawing.Point 2, 30; $C.info = $info
+  $info.BackColor = [Drawing.Color]::White; $info.Size = New-Object Drawing.Size 244, 58; $info.Location = New-Object Drawing.Point (3 + $sm), (30 + $sm); $C.info = $info
   $qb.Controls.AddRange(@($qt, $info))
   $dica = New-Object Windows.Forms.Label; $dica.AutoSize = $true; $dica.ForeColor = [Drawing.Color]::FromArgb(90, 90, 90)
   $dica.Text = "Roda = zoom`nArrastar = mover`nDuplo clique = 100%`n1-7 = modo`nEnter = gravar"
-  $dica.Location = New-Object Drawing.Point ([Math]::Max(16, $xb - 30 - [Windows.Forms.TextRenderer]::MeasureText('Duplo clique = 100%', (New-Object Drawing.Font 'Segoe UI', 8)).Width)), ($y0 + 64); $dica.Font = New-Object Drawing.Font 'Segoe UI', 8
+  $dica.Font = New-Object Drawing.Font 'Segoe UI', 8
+  $dica.Location = New-Object Drawing.Point 16, ($y0 + 79 - [int]([Windows.Forms.TextRenderer]::MeasureText($dica.Text, $dica.Font).Height / 2))
 
   # barra 'a gerar' numa faixa propria por baixo da imagem (NAO tapa a imagem; aparece so ao gerar)
   $cbar = New-Object EasyProgress; $cbar.Height = 16; $cbar.Width = $W - 28
