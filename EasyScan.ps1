@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '3.6'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '3.7'   # numero da versao (para a atualizacao automatica)
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288 } catch { }
@@ -193,7 +193,7 @@ public class EasyAviso : Form {
     Size st = TextRenderer.MeasureText(titulo ?? "", ft); Size ss = string.IsNullOrEmpty(sub) ? Size.Empty : TextRenderer.MeasureText(sub, fs);
     int cw = Math.Max(70, Math.Max(st.Width, ss.Width)); int W = cw + 2 * m;
     var lg = new EasyLogo(); lg.Location = new Point((W - 74) / 2 + 3, m); Controls.Add(lg);
-    int y = m + 70 + 4;
+    int y = m + 70 + 14;
     var t = new Label(); t.Text = titulo; t.Font = ft; t.AutoSize = false; t.TextAlign = ContentAlignment.MiddleCenter;
     t.Size = new Size(W, st.Height); t.Location = new Point(0, y); t.BackColor = Color.Transparent; Controls.Add(t); y += st.Height;
     Label v = null;
@@ -233,7 +233,7 @@ public class EasyMsgForm : Form {
     Size ts = TextRenderer.MeasureText(text, fnt, new Size(300, 2000), TextFormatFlags.WordBreak);
     int cw = Math.Max(Math.Max(74, botoes), ts.Width); int W = cw + 2 * m;
     var lg = new EasyLogo(); lg.Location = new Point((W - 74) / 2 + 3, m); Controls.Add(lg);
-    int y = m + 70 + 6;
+    int y = m + 70 + 14;
     var t = new Label(); t.Text = text; t.Font = fnt; t.AutoSize = false; t.TextAlign = ContentAlignment.MiddleCenter; t.BackColor = Color.Transparent;
     t.Size = new Size(cw, ts.Height + 4); t.Location = new Point(m, y); Controls.Add(t); y += ts.Height + 4 + 14;
     var bf = new Font("Segoe UI", 9.5f, FontStyle.Bold); int x0 = (W - botoes) / 2;
@@ -1894,6 +1894,7 @@ $chkTexto = New-Object Windows.Forms.CheckBox; $chkTexto.Text = 'Tratar todas as
 $chkTexto.Location = New-Object Drawing.Point ($M + 2), (426 + $dy); $chkTexto.BackColor = [Drawing.Color]::Transparent
 $chkCorel = New-Object Windows.Forms.CheckBox; $chkCorel.Text = 'Colocar os TIFF no CorelDRAW (pagina 2)'; $chkCorel.AutoSize = $true
 $chkCorel.Location = New-Object Drawing.Point ($M + 2), (448 + $dy); $chkCorel.BackColor = [Drawing.Color]::Transparent
+if ((-not $script:MostrarZenit) -or (-not (Es-Admin))) { $chkTexto.Top = 411 + $dy; $chkCorel.Top = 444 + $dy }   # sem a linha do ZENIT: espaco distribuido
 $tip.SetToolTip($chkCorel, 'No fim, cria uma pagina 2 no .cdr aberto com os TIFF no lugar dos bitmaps (a pagina 1 fica igual). So com TIFF.')
 
 $btnIniciar = New-Object EasyButton; $btnIniciar.SetEstilo(3); $btnIniciar.Text = 'MELHORAR'
