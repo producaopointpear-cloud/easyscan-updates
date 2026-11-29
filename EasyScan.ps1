@@ -36,7 +36,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '4.7'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '4.8'   # numero da versao (para a atualizacao automatica)
 $EsProxy   = 'https://www.graphicproducerprinter.pt/api'   # servidor: nomes por IA e Telegram sem chaves no PC do cliente
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
@@ -2202,7 +2202,7 @@ function Mostrar-Comparacao([string]$orig, $resultados, [string]$pre, [string]$n
   $bP = New-Object EasyButton; $bP.SetEstilo(2); $bP.Text = 'Parar'; $bP.Font = $fB; $bP.Size = New-Object Drawing.Size 80, 30; $bP.Location = New-Object Drawing.Point $xb, $yb
   $bS = New-Object EasyButton; $bS.SetEstilo(2); $bS.Text = 'Saltar'; $bS.Font = $fB; $bS.Size = New-Object Drawing.Size 80, 30; $bS.Location = New-Object Drawing.Point ($xb + 96), $yb
   $bT = New-Object EasyButton; $bT.SetEstilo(2); $bT.Text = 'Todas'; $bT.Font = $fB; $bT.Size = New-Object Drawing.Size 80, 30; $bT.Location = New-Object Drawing.Point ($xb + 192), $yb
-  $bG = New-Object EasyButton; $bG.SetEstilo(2); $bG.Text = 'TIFF'; $bG.Font = $fB; $bG.Size = New-Object Drawing.Size 80, 30; $bG.Location = New-Object Drawing.Point ($xb + 288), $yb
+  $bG = New-Object EasyButton; $bG.SetEstilo(2); $bG.Text = 'Save'; $bG.Font = $fB; $bG.Size = New-Object Drawing.Size 80, 30; $bG.Location = New-Object Drawing.Point ($xb + 288), $yb
   $bG.Add_Click({ Cmp-Fechar 'gravar' }); $bS.Add_Click({ Cmp-Fechar 'saltar' }); $bP.Add_Click({ Cmp-Fechar 'parar' })
   $bT.Add_Click({ $script:Cmp.chk.Checked = $true; Cmp-Fechar 'gravar' })
 
@@ -2308,6 +2308,11 @@ function Tratar-Cdr([string]$cdr, [string]$destino, [string]$motor, [bool]$forca
     $pasta = Join-Path $env:LOCALAPPDATA ('EasyScan\Corel\' + $sub + '_' + (Get-Date -Format 'yyyyMMdd_HHmmss'))
     $res.semPasta = $true; $colocarCorel = $true
   }
+  # dentro do CorelDRAW (colocar na pagina 2): os TIFF ficam dentro do .cdr, nao e preciso pasta no Ambiente de Trabalho
+  $soCorel = $colocarCorel -and ([IO.Path]::GetExtension($cdr).ToLower() -eq '.cdr') -and ($script:Formato -eq 'tif' -or $res.semPasta) -and (Test-Path -LiteralPath $CorelVbs)
+  $pastaFinal = Join-Path $destino $sub
+  if ($soCorel) { $pasta = Join-Path $tmp 'tiff' }
+  $feitoC = $false
   try {
     Log "--- $nomeCdr"
     $bmpDir = Join-Path $tmp 'bitmaps'; $nomeBase = ''; $ePdf = $false
@@ -2394,7 +2399,7 @@ function Tratar-Cdr([string]$cdr, [string]$destino, [string]$motor, [bool]$forca
             Log "$tag -> '$nome' ($tipo), $(Rotulo $k)..."
             $escolhido = @(Correr-Motor $k $f.FullName $tipo $w $h $tmp $nn)[-1]; [void]$gerados.Add($escolhido.ficheiro)
           }
-          if (-not (Test-Path -LiteralPath $pasta)) { New-Item -ItemType Directory -Force $pasta | Out-Null; if (-not $res.semPasta) { Log "  pasta: $pasta" } }
+          if (-not (Test-Path -LiteralPath $pasta)) { New-Item -ItemType Directory -Force $pasta | Out-Null; if (-not $res.semPasta -and -not $soCorel) { Log "  pasta: $pasta" } }
           $res.pasta = $pasta
           $fmt = $script:Formato; if ($fmt -notin @('tif', 'png', 'jpg') -or $res.semPasta) { $fmt = 'tif' }
           $tif = Caminho-Livre $pasta $nome ('.' + $fmt)
@@ -2428,13 +2433,23 @@ function Tratar-Cdr([string]$cdr, [string]$destino, [string]$motor, [bool]$forca
           $saidaC = Join-Path $tmp 'corel.txt'
           $pc = Start-Process -FilePath 'cscript.exe' -ArgumentList @('//nologo', "`"$CorelVbs`"", "`"$cdr`"", "`"$($res.pasta)`"", "`"$mapa`"") -WindowStyle Hidden -PassThru -RedirectStandardOutput $saidaC
           while (-not $pc.HasExited) { Esperar 300 }
-          if (Test-Path $saidaC) { foreach ($ln in (Get-Content -LiteralPath $saidaC)) { if ($ln.Trim()) { Log "    $ln" } } }
-          Log '  Pagina 2 criada. Veja no CorelDRAW e guarde (Ctrl+S) se estiver bem.'
-        } catch { Log "  (Colocar no Corel falhou: $($_.Exception.Message))" }
+          $okC = $false
+          if (Test-Path $saidaC) { foreach ($ln in (Get-Content -LiteralPath $saidaC)) { if ($ln.Trim()) { Log "    $ln" }; if ($ln -match 'Trocados:\s*([1-9]\d*)') { $okC = $true } } }
+          if ($okC) { Log '  Pagina 2 criada. Veja no CorelDRAW e guarde (Ctrl+S) se estiver bem.' }
+          else { Log '  (O CorelDRAW nao trocou as imagens.)' }
+        } catch { $okC = $false; Log "  (Colocar no Corel falhou: $($_.Exception.Message))" }
+        if ($soCorel -and $okC) { $feitoC = $true; $res.pasta = '' }   # os TIFF ja estao dentro do .cdr: a pasta temporaria e apagada no fim
       }
     }
     return $res
   } finally {
+    # TIFF que nao chegaram a entrar no CorelDRAW (erro ou PARAR): vao para a pasta normal, para nao se perderem
+    if ($soCorel -and -not $feitoC -and (Test-Path -LiteralPath $pasta)) {
+      try {
+        $tfs = @(Get-ChildItem -LiteralPath $pasta -Filter '*.tif')
+        if ($tfs.Count) { New-Item -ItemType Directory -Force $pastaFinal | Out-Null; $tfs | Copy-Item -Destination $pastaFinal -Force; $res.pasta = $pastaFinal; Log "  Os TIFF ficaram em: $pastaFinal" }
+      } catch { }
+    }
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue   # apaga PNG e ficheiros temporarios
   }
 }
