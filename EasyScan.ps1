@@ -32,7 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '4.4'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '4.5'   # numero da versao (para a atualizacao automatica)
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288 } catch { }
@@ -2168,7 +2168,7 @@ function Mostrar-Comparacao([string]$orig, $resultados, [string]$pre, [string]$n
   $bP = New-Object EasyButton; $bP.SetEstilo(2); $bP.Text = 'Parar'; $bP.Font = $fB; $bP.Size = New-Object Drawing.Size 80, 30; $bP.Location = New-Object Drawing.Point $xb, $yb
   $bS = New-Object EasyButton; $bS.SetEstilo(2); $bS.Text = 'Saltar'; $bS.Font = $fB; $bS.Size = New-Object Drawing.Size 80, 30; $bS.Location = New-Object Drawing.Point ($xb + 96), $yb
   $bT = New-Object EasyButton; $bT.SetEstilo(2); $bT.Text = 'Todas'; $bT.Font = $fB; $bT.Size = New-Object Drawing.Size 80, 30; $bT.Location = New-Object Drawing.Point ($xb + 192), $yb
-  $bG = New-Object EasyButton; $bG.SetEstilo(2); $bG.Text = 'TIFF'; $bG.Font = $fB; $bG.Size = New-Object Drawing.Size 80, 30; $bG.Location = New-Object Drawing.Point ($xb + 288), $yb
+  $bG = New-Object EasyButton; $bG.SetEstilo(2); $bG.Text = 'Save'; $bG.Font = $fB; $bG.Size = New-Object Drawing.Size 80, 30; $bG.Location = New-Object Drawing.Point ($xb + 288), $yb
   $bG.Add_Click({ Cmp-Fechar 'gravar' }); $bS.Add_Click({ Cmp-Fechar 'saltar' }); $bP.Add_Click({ Cmp-Fechar 'parar' })
   $bT.Add_Click({ $script:Cmp.chk.Checked = $true; Cmp-Fechar 'gravar' })
 
