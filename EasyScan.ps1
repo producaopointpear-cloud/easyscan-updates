@@ -36,7 +36,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '4.8'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '4.9'   # numero da versao (para a atualizacao automatica)
 $EsProxy   = 'https://www.graphicproducerprinter.pt/api'   # servidor: nomes por IA e Telegram sem chaves no PC do cliente
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
@@ -2720,7 +2720,8 @@ $cpy = New-Object Windows.Forms.Label; $cpy.Text = [char]0x00A9 + ' Copyright by
 $cpy.ForeColor = [Drawing.Color]::FromArgb(120, 120, 120); $cpy.Font = New-Object Drawing.Font 'Segoe UI', 8; $cpy.BackColor = [Drawing.Color]::Transparent
 $cpy.Location = New-Object Drawing.Point ($M + 64), (800 + [int]($dy / 2))
 $ver = New-Object Windows.Forms.Label; $ver.Text = 'v' + $EsVersao; $ver.AutoSize = $true; $ver.ForeColor = [Drawing.Color]::Gray
-$ver.Font = New-Object Drawing.Font 'Segoe UI', 7.5; $ver.Location = New-Object Drawing.Point ($form.ClientSize.Width - 34), (804 + [int]($dy / 2)); $ver.BackColor = [Drawing.Color]::Transparent
+$ver.Font = New-Object Drawing.Font 'Segoe UI', 10, ([Drawing.FontStyle]::Bold); $ver.ForeColor = [Drawing.Color]::FromArgb(90, 90, 90)
+$ver.Location = New-Object Drawing.Point ($form.ClientSize.Width - 14 - [Windows.Forms.TextRenderer]::MeasureText($ver.Text, $ver.Font).Width), (798 + [int]($dy / 2)); $ver.BackColor = [Drawing.Color]::Transparent
 
 $form.ClientSize = New-Object Drawing.Size 380, (826 + [int]($dy / 2))
 $form.Controls.AddRange(@($cpy, $drop, $lbl, $txtDestino, $btnPasta, $lblM, $chkPreview, $chkYce, $chkTexto, $chkCorel, $btnIniciar, $script:barra, $txtLog, $btnDef, $btnAbrir, $logo, $ver))
