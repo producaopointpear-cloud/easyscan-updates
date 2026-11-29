@@ -32,8 +32,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '4.6'   # numero da versao (para a atualizacao automatica)
-$EsProxy   = 'https://www.graphicproducerprinter.pt/api'   # servidor: nomes por IA e Telegram sem chaves no PC do cliente
+$EsVersao  = '4.4'   # numero da versao (para a atualizacao automatica)
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288 } catch { }
@@ -1467,8 +1466,6 @@ $EsInstDir = Join-Path $env:LOCALAPPDATA 'Programs\EasyScan'
 if (-not (Es-Admin)) {
   try {
     $aquiN = [IO.Path]::GetFullPath($Aqui).TrimEnd('\'); $instN = [IO.Path]::GetFullPath($EsInstDir).TrimEnd('\')
-    # instalado pelo EasyScan_Instalar.exe (C:\Programas\EasyScan): fica onde esta
-    if ((Test-Path -LiteralPath (Join-Path $Aqui 'instalado.txt'))) { $instN = $aquiN }
     if ($aquiN -ne $instN) {
       New-Item -ItemType Directory -Force $EsInstDir | Out-Null
       $fora = @('Claude outputs', 'desktop.ini', 'EasyScan.lnk')
@@ -1608,16 +1605,13 @@ function LEGACY_Verificar {
 # ============================ TELEGRAM (aviso e autorizacao, sem servidor) ============================
 function Telegram-Api([string]$metodo, [hashtable]$corpo) {
   $tok = $script:Cfg.tgToken
-  $json = [Text.Encoding]::UTF8.GetBytes(($corpo | ConvertTo-Json -Depth 6 -Compress))
-  if (-not $tok) {   # cliente sem token: passa pelo servidor da Graphic Producer
-    return Invoke-RestMethod -Uri "$EsProxy/tg/$metodo" -Method Post -TimeoutSec 65 -Headers @{ 'X-EasyScan' = '1' } -ContentType 'application/json; charset=utf-8' -Body $json
-  }
+  if (-not $tok) { throw 'Falta o codigo de ligacao nas DEFINICOES.' }
   $u = "https://api.telegram.org/bot$tok/$metodo"
-  return Invoke-RestMethod -Uri $u -Method Post -TimeoutSec 65 -ContentType 'application/json; charset=utf-8' -Body $json
+  return Invoke-RestMethod -Uri $u -Method Post -TimeoutSec 65 -ContentType 'application/json; charset=utf-8' -Body ($corpo | ConvertTo-Json -Depth 6 -Compress)
 }
 function Telegram-Enviar([string]$texto) {
-  if (-not $script:Cfg.tgChat -and $script:Cfg.tgToken) { throw 'Falta o destino dos avisos nas DEFINICOES.' }
-  $r = Telegram-Api 'sendMessage' @{ chat_id = "$($script:Cfg.tgChat)"; text = $texto }
+  if (-not $script:Cfg.tgChat) { throw 'Falta o destino dos avisos nas DEFINICOES.' }
+  $r = Telegram-Api 'sendMessage' @{ chat_id = $script:Cfg.tgChat; text = $texto }
   return [bool]$r.ok
 }
 function Telegram-DescobrirChat {
@@ -1631,14 +1625,14 @@ function Telegram-DescobrirChat {
 $script:TgDur = @(@{ t = '1 dia'; d = 1 }, @{ t = '1 semana'; d = 7 }, @{ t = '1 mes'; d = 30 }, @{ t = '6 meses'; d = 180 }, @{ t = '1 ano'; d = 365 }, @{ t = 'Sempre'; d = 36500 }, @{ t = 'Nao'; d = 0 })
 function TgDurTexto([int]$d) { foreach ($x in $script:TgDur) { if ($x.d -eq $d) { return $x.t } }; return "$d dias" }
 function Telegram-Autorizar([string]$nome) {
-  if (-not $script:Cfg.tgChat -and $script:Cfg.tgToken) { throw 'Falta o destino dos avisos nas DEFINICOES.' }
+  if (-not $script:Cfg.tgChat) { throw 'Falta o destino dos avisos nas DEFINICOES.' }
   $linhas = @(); $lin = @()
   foreach ($x in $script:TgDur) { $lin += @{ text = $x.t; callback_data = "$($x.d)" }; if ($lin.Count -eq 3) { $linhas += ,$lin; $lin = @() } }
   if ($lin.Count) { $linhas += ,$lin }
   $kb = @{ inline_keyboard = $linhas }
   $base = $script:Cfg.tgMensagem; if (-not $base) { $base = 'Pedido de acesso ao EasyScan' }
-  $txt = "EasyScan - PEDIDO DE SUBSCRICAO ANUAL (30 EUR)`nNome: $nome`nPC: $env:COMPUTERNAME`n$base`nQuanto tempo autoriza?"
-  $msg = Telegram-Api 'sendMessage' @{ chat_id = "$($script:Cfg.tgChat)"; text = $txt; reply_markup = $kb }
+  $txt = "EasyScan - pedido de acesso`nNome: $nome`nPC: $env:COMPUTERNAME`n$base`nQuanto tempo autoriza?"
+  $msg = Telegram-Api 'sendMessage' @{ chat_id = $script:Cfg.tgChat; text = $txt; reply_markup = $kb }
   if (-not $msg.ok) { throw 'Nao consegui enviar o pedido.' }
   $msgId = $msg.result.message_id
   $fim = [DateTime]::UtcNow.AddMinutes(5); $offset = 0
@@ -1652,34 +1646,27 @@ function Telegram-Autorizar([string]$nome) {
         $dias = [int]$cq.data
         try { [void](Telegram-Api 'answerCallbackQuery' @{ callback_query_id = $cq.id; text = 'Recebido' }) } catch { }
         $resp = if ($dias -gt 0) { 'autorizado: ' + (TgDurTexto $dias) } else { 'recusado' }
-        try { [void](Telegram-Api 'editMessageText' @{ chat_id = "$($script:Cfg.tgChat)"; message_id = $msgId; text = "$txt`n`n-> $resp" }) } catch { }
+        try { [void](Telegram-Api 'editMessageText' @{ chat_id = $script:Cfg.tgChat; message_id = $msgId; text = "$txt`n`n-> $resp" }) } catch { }
         return $dias
       }
     }
   }
   throw 'Sem resposta (passaram 5 minutos).'
 }
-# janela de subscricao: fim da avaliacao -> a pessoa escreve o nome e pede a subscricao anual (30 EUR)
+# janela onde a pessoa escreve o nome para pedir acesso
 function Pedir-Nome {
-  $f = New-Object EasyForm; $f.Titulo = 'SUBSCREVER EASYSCAN'; $f.ClientSize = New-Object Drawing.Size 400, 300
+  $f = New-Object EasyForm; $f.Titulo = 'PEDIR ACESSO'; $f.ClientSize = New-Object Drawing.Size 380, 210
   $lg = New-Object EasyLogo; $lg.Size = New-Object Drawing.Size 60, 58; $lg.Location = New-Object Drawing.Point 20, 50; $f.Controls.Add($lg)
-  $t1 = New-Object Windows.Forms.Label; $t1.Text = 'Terminou o periodo de avaliacao.'; $t1.AutoSize = $true
-  $t1.Font = New-Object Drawing.Font 'Segoe UI', 10, ([Drawing.FontStyle]::Bold); $t1.Location = New-Object Drawing.Point 96, 52
-  $t2 = New-Object Windows.Forms.Label; $t2.Text = 'Para continuar a usar o EasyScan, subscreva a licenca anual.'; $t2.Size = New-Object Drawing.Size 286, 36
-  $t2.Font = New-Object Drawing.Font 'Segoe UI', 9; $t2.Location = New-Object Drawing.Point 96, 74
-  $pr = New-Object Windows.Forms.Label; $pr.Text = 'Subscricao anual:  30 EUR'; $pr.AutoSize = $false; $pr.TextAlign = 'MiddleCenter'
-  $pr.Font = New-Object Drawing.Font 'Segoe UI', 12, ([Drawing.FontStyle]::Bold); $pr.BackColor = [Drawing.Color]::Black; $pr.ForeColor = [ES]::Amarelo
-  $pr.Size = New-Object Drawing.Size 360, 36; $pr.Location = New-Object Drawing.Point 20, 120
-  $l = New-Object Windows.Forms.Label; $l.Text = 'Escreva o seu nome para subscrever:'; $l.AutoSize = $true
-  $l.Font = New-Object Drawing.Font 'Segoe UI', 9.5; $l.Location = New-Object Drawing.Point 20, 170
+  $l = New-Object Windows.Forms.Label; $l.Text = 'Escreva o seu nome para pedir acesso:'; $l.AutoSize = $true
+  $l.Font = New-Object Drawing.Font 'Segoe UI', 9.5; $l.Location = New-Object Drawing.Point 96, 60
   $tb = New-Object Windows.Forms.TextBox; $tb.Text = $script:Cfg.tgNome; $tb.Font = New-Object Drawing.Font 'Segoe UI', 12
-  $tb.Location = New-Object Drawing.Point 20, 192; $tb.Width = 360
+  $tb.Location = New-Object Drawing.Point 96, 90; $tb.Width = 260
   $script:NomeVal = $null
-  $ok = New-Object EasyButton; $ok.Text = 'SUBSCREVER'; $ok.SetDestaque($true); $ok.Size = New-Object Drawing.Size 176, 40; $ok.Location = New-Object Drawing.Point 20, 240
-  $cx = New-Object EasyButton; $cx.Text = 'SAIR'; $cx.Size = New-Object Drawing.Size 176, 40; $cx.Location = New-Object Drawing.Point 204, 240
+  $ok = New-Object EasyButton; $ok.Text = 'PEDIR'; $ok.SetDestaque($true); $ok.Size = New-Object Drawing.Size 170, 40; $ok.Location = New-Object Drawing.Point 20, 150
+  $cx = New-Object EasyButton; $cx.Text = 'SAIR'; $cx.Size = New-Object Drawing.Size 170, 40; $cx.Location = New-Object Drawing.Point 198, 150
   $ok.Add_Click({ if ($tb.Text.Trim()) { $script:NomeVal = $tb.Text.Trim(); $f.Close() } })
   $cx.Add_Click({ $script:NomeVal = $null; $f.Close() })
-  $f.Controls.AddRange(@($t1, $t2, $pr, $l, $tb, $ok, $cx)); $tb.Select()
+  $f.Controls.AddRange(@($l, $tb, $ok, $cx)); $tb.Select()
   [void]$f.ShowDialog()
   return $script:NomeVal
 }
@@ -1698,7 +1685,7 @@ function Portao-Telegram {
       $script:Cfg.tgNome = $nome; Gravar-Config
       $av = New-Object EasyAviso 'Autorizado', ''; [void]$av.ShowDialog(); $av.Dispose(); return $true
     }
-    [void][EasyBox]::Show('A subscricao ainda nao foi confirmada. Assim que o pagamento for confirmado, volte a carregar em MELHORAR.', 'EasyScan', 'OK', 'Information'); return $false
+    [void][EasyBox]::Show('Pedido recusado.', 'EasyScan', 'OK', 'Information'); return $false
   } catch {
     [void][EasyBox]::Show("Nao foi possivel pedir autorizacao:`n$($_.Exception.Message)", 'EasyScan', 'OK', 'Warning'); return $false
   }
@@ -1787,6 +1774,7 @@ function Imagem-Base64([string]$png) {
 }
 function Analisar-Imagem([string]$png) {
   $key = $script:Cfg.anthropicKey; if (-not $key) { $key = $env:ANTHROPIC_API_KEY }
+  if (-not $key) { return $null }
   $pedido = 'Esta imagem foi extraida de um ficheiro de design grafico (CorelDRAW, Illustrator ou PDF). Responde APENAS com JSON, sem mais nada: ' +
             '{"nome": "nome curto do que a imagem mostra, 2 a 4 palavras em portugues, minusculas, sem acentos, separadas por _", ' +
             '"tipo": "foto" ou "grafico" ou "texto"}. Usa "texto" quando o importante da imagem e texto legivel ' +
@@ -1797,14 +1785,9 @@ function Analisar-Imagem([string]$png) {
       @{ type = 'image'; source = @{ type = 'base64'; media_type = 'image/jpeg'; data = (Imagem-Base64 $png) } },
       @{ type = 'text'; text = $pedido }) })
   } | ConvertTo-Json -Depth 10 -Compress
-  if ($key) {
-    $r = Invoke-RestMethod -Uri 'https://api.anthropic.com/v1/messages' -Method Post -TimeoutSec 90 `
-          -Headers @{ 'x-api-key' = $key; 'anthropic-version' = '2023-06-01' } `
-          -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($corpo))
-  } else {   # cliente sem chave: o servidor da Graphic Producer faz o pedido
-    $r = Invoke-RestMethod -Uri "$EsProxy/claude" -Method Post -TimeoutSec 90 -Headers @{ 'X-EasyScan' = '1' } `
-          -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($corpo))
-  }
+  $r = Invoke-RestMethod -Uri 'https://api.anthropic.com/v1/messages' -Method Post -TimeoutSec 90 `
+        -Headers @{ 'x-api-key' = $key; 'anthropic-version' = '2023-06-01' } `
+        -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($corpo))
   $txt = ($r.content | Where-Object { $_.type -eq 'text' } | Select-Object -First 1).text
   if ($txt -notmatch '\{[\s\S]*\}') { return $null }
   $j = $Matches[0] | ConvertFrom-Json
@@ -2286,6 +2269,11 @@ function Tratar-Cdr([string]$cdr, [string]$destino, [string]$motor, [bool]$forca
   else { $sub = [IO.Path]::GetFileNameWithoutExtension($cdr) }
   $sub = ($sub -replace '[\\/:*?"<>|]', '_').Trim().TrimEnd('.'); if (-not $sub) { $sub = 'EasyScan' }
   $pasta = Join-Path $destino $sub
+  # dentro do CorelDRAW (colocar na pagina 2): os TIFF ficam dentro do .cdr, nao e preciso pasta no Ambiente de Trabalho
+  $soCorel = $colocarCorel -and ([IO.Path]::GetExtension($cdr).ToLower() -eq '.cdr') -and ($script:Formato -eq 'tif') -and (Test-Path -LiteralPath $CorelVbs)
+  $pastaFinal = $pasta
+  if ($soCorel) { $pasta = Join-Path $tmp 'tiff' }
+  $feitoC = $false
   try {
     Log "--- $nomeCdr"
     $bmpDir = Join-Path $tmp 'bitmaps'; $nomeBase = ''; $ePdf = $false
@@ -2372,7 +2360,7 @@ function Tratar-Cdr([string]$cdr, [string]$destino, [string]$motor, [bool]$forca
             Log "$tag -> '$nome' ($tipo), $(Rotulo $k)..."
             $escolhido = @(Correr-Motor $k $f.FullName $tipo $w $h $tmp $nn)[-1]; [void]$gerados.Add($escolhido.ficheiro)
           }
-          if (-not (Test-Path -LiteralPath $pasta)) { New-Item -ItemType Directory -Force $pasta | Out-Null; Log "  pasta: $pasta" }
+          if (-not (Test-Path -LiteralPath $pasta)) { New-Item -ItemType Directory -Force $pasta | Out-Null; if (-not $soCorel) { Log "  pasta: $pasta" } }
           $res.pasta = $pasta
           $fmt = $script:Formato; if ($fmt -notin @('tif', 'png', 'jpg')) { $fmt = 'tif' }
           $tif = Caminho-Livre $pasta $nome ('.' + $fmt)
@@ -2406,13 +2394,23 @@ function Tratar-Cdr([string]$cdr, [string]$destino, [string]$motor, [bool]$forca
           $saidaC = Join-Path $tmp 'corel.txt'
           $pc = Start-Process -FilePath 'cscript.exe' -ArgumentList @('//nologo', "`"$CorelVbs`"", "`"$cdr`"", "`"$($res.pasta)`"", "`"$mapa`"") -WindowStyle Hidden -PassThru -RedirectStandardOutput $saidaC
           while (-not $pc.HasExited) { Esperar 300 }
-          if (Test-Path $saidaC) { foreach ($ln in (Get-Content -LiteralPath $saidaC)) { if ($ln.Trim()) { Log "    $ln" } } }
-          Log '  Pagina 2 criada. Veja no CorelDRAW e guarde (Ctrl+S) se estiver bem.'
-        } catch { Log "  (Colocar no Corel falhou: $($_.Exception.Message))" }
+          $okC = $false
+          if (Test-Path $saidaC) { foreach ($ln in (Get-Content -LiteralPath $saidaC)) { if ($ln.Trim()) { Log "    $ln" }; if ($ln -match 'Trocados:\s*([1-9]\d*)') { $okC = $true } } }
+          if ($okC) { Log '  Pagina 2 criada. Veja no CorelDRAW e guarde (Ctrl+S) se estiver bem.' }
+          else { Log '  (O CorelDRAW nao trocou as imagens.)' }
+        } catch { $okC = $false; Log "  (Colocar no Corel falhou: $($_.Exception.Message))" }
+        if ($soCorel -and $okC) { $feitoC = $true; $res.pasta = '' }   # os TIFF ja estao dentro do .cdr: a pasta temporaria e apagada no fim
       }
     }
     return $res
   } finally {
+    # TIFF que nao chegaram a entrar no CorelDRAW (erro ou PARAR): vao para a pasta normal, para nao se perderem
+    if ($soCorel -and -not $feitoC -and (Test-Path -LiteralPath $pasta)) {
+      try {
+        $tfs = @(Get-ChildItem -LiteralPath $pasta -Filter '*.tif')
+        if ($tfs.Count) { New-Item -ItemType Directory -Force $pastaFinal | Out-Null; $tfs | Copy-Item -Destination $pastaFinal -Force; $res.pasta = $pastaFinal; Log "  Os TIFF ficaram em: $pastaFinal" }
+      } catch { }
+    }
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue   # apaga PNG e ficheiros temporarios
   }
 }
@@ -2430,6 +2428,7 @@ function Iniciar {
   }
   $script:Cfg.destino = $destino; $script:Cfg.motor = $script:Motor; $script:Cfg.formato = $script:Formato
   $script:Cfg.preview = [string]$chkPreview.Checked; $script:Cfg.youcamCmp = [string]$chkYce.Checked; Gravar-Config
+  if (-not ($script:Cfg.anthropicKey -or $env:ANTHROPIC_API_KEY)) { Log 'Aviso: sem chave do Claude nas DEFINICOES - os TIFF ficam com nomes imagem_NN e sem detecao de texto.' }
   $script:Ocupado = $true; $script:Parar = $false; $script:ModeloFixo = $null
   if ($script:Cfg.tgAviso -eq 'True' -and $script:Cfg.tgToken) {
     try { [void](Telegram-Enviar ("EasyScan em uso`nPC: $env:COMPUTERNAME`nFicheiros: $($script:Fila.Count)`n$(Get-Date -Format 'dd-MM-yyyy HH:mm')")) } catch { Log "  (aviso nao enviado)" }
@@ -2480,9 +2479,15 @@ function Definicoes-Simples {
   $f.Controls.AddRange(@($l, $tChr, $v, $ok, $cx))
   [void]$f.ShowDialog($form)
 }
-# cria no ambiente de trabalho o "EasyScan Instalacao.zip" para os colegas (sem chaves; autorizacao ligada)
+# cria no ambiente de trabalho o "EasyScan Instalacao.zip" para os colegas (com a chave e a autorizacao ligada)
 function Criar-Instalacao {
-  # desde a 4.5 a instalacao nao leva chaves: os nomes e o Telegram passam pelo servidor da Graphic Producer
+  if (-not $script:Cfg.anthropicKey) {
+    $r = [EasyBox]::Show('Ainda nao ha chave do Claude nas DEFINICOES: na instalacao os nomes das imagens nao vao funcionar. Continuar mesmo assim?', 'EasyScan', 'YesNo', 'Warning')
+    if ($r -ne 'Yes') { return }
+  }
+  if (-not ($script:Cfg.tgToken -and $script:Cfg.tgChat)) {
+    [void][EasyBox]::Show('Falta o codigo de ligacao ou o destino dos avisos: sem isso a instalacao nao consegue pedir autorizacao.', 'EasyScan', 'OK', 'Warning'); return
+  }
   $desk = [Environment]::GetFolderPath('Desktop')
   $zip = Join-Path $desk 'EasyScan Instalacao.zip'
   $tmp = Join-Path $env:TEMP ('es_inst_' + [guid]::NewGuid().ToString('N'))
@@ -2494,8 +2499,8 @@ function Criar-Instalacao {
     Get-ChildItem -LiteralPath $Aqui -Force | Where-Object { ($fora -notcontains $_.Name) -and ($_.Name -notlike 'EasyScan_Ativador*') -and ($_.Name -notlike '*.zip') } |
       ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $dst -Recurse -Force }
     $c = [ordered]@{ destino = ''; motor = $script:Cfg.motor; formato = 'tif'; preview = 'True'; youcamCmp = 'False'
-      anthropicKey = ''; modelo = $script:Cfg.modelo; chrome = ''
-      tgToken = ''; tgChat = ''; tgAviso = 'False'; tgGate = 'True'
+      anthropicKey = $script:Cfg.anthropicKey; modelo = $script:Cfg.modelo; chrome = ''
+      tgToken = $script:Cfg.tgToken; tgChat = $script:Cfg.tgChat; tgAviso = 'False'; tgGate = 'True'
       tgMensagem = $script:Cfg.tgMensagem; tgNome = ''; updateUrl = $script:Cfg.updateUrl }
     $c | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $dst 'config.json') -Encoding UTF8
     if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
@@ -2573,7 +2578,7 @@ function Definicoes {
 
 # ------------------------------------------------------------------ janela
 # versao INSTALACAO: a autorizacao fica sempre ligada (nao se desliga nas DEFINICOES)
-if (-not (Es-Admin)) { $script:Cfg.tgGate = 'True' }   # clientes: subscricao sempre ativa (pelo servidor se nao houver token)
+if (-not (Es-Admin) -and $script:Cfg.tgToken -and $script:Cfg.tgChat) { $script:Cfg.tgGate = 'True' }
 if (-not (Verificar-Licenca)) { exit }
 
 # avaliacao por utilizacoes (contadas em cada MELHORAR, dentro de Iniciar)
