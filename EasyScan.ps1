@@ -2,6 +2,10 @@
 # e grava TIFF com transparencia, com um nome dado pelo Claude a partir do que a imagem mostra.
 # Abrir com EasyScan.bat (duplo clique) ou arrastar ficheiros .cdr para cima do .bat.
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Ficheiros)
+# aberto pelo botao EasyScan de dentro do CorelDRAW / Illustrator: sem pasta no Ambiente de Trabalho,
+# os TIFF vao para uma pasta interna e entram logo na pagina 2
+$script:ModoCorel = (@($Ficheiros | Where-Object { $_ -eq '/corel' }).Count -gt 0)
+$Ficheiros = @($Ficheiros | Where-Object { $_ -and $_ -ne '/corel' })
 
 $ErrorActionPreference = 'Stop'
 trap {
@@ -1857,7 +1861,15 @@ function Melhorar-Upscayl([string]$png, [string]$modelo, [int]$escala, [string]$
   $iniUps = [DateTime]::UtcNow
   while (-not $p.HasExited) {
     try { Esperar 250 } catch { try { $p.Kill() } catch { }; throw }
-    if (([DateTime]::UtcNow - $iniUps).TotalSeconds -gt 90) { try { $p.Kill() } catch { }; throw 'Este modo esta a demorar demasiado neste PC.' }
+    # progresso real: o upscayl escreve "NN.NN%" no stderr
+    if ($script:ProgCb) {
+      try {
+        $fs = [IO.File]::Open($err, 'Open', 'Read', 'ReadWrite'); $sr = New-Object IO.StreamReader($fs); $txt = $sr.ReadToEnd(); $sr.Close()
+        $mm = [regex]::Matches($txt, '(\d+(?:[.,]\d+)?)%'); if ($mm.Count -gt 0) { & $script:ProgCb ([int][double]($mm[$mm.Count - 1].Groups[1].Value -replace ',', '.')) }
+      } catch { }
+    }
+    $lim = 90; if ($script:UpsLimite) { $lim = $script:UpsLimite }
+    if (([DateTime]::UtcNow - $iniUps).TotalSeconds -gt $lim) { try { $p.Kill() } catch { }; throw 'Este modo esta a demorar demasiado neste PC.' }
   }
   if (-not (Test-Path -LiteralPath $saida) -or (Get-Item -LiteralPath $saida).Length -eq 0) {
     $m = ''; if (Test-Path $err) { $m = (Get-Content -LiteralPath $err -Raw) -replace '\s+', ' ' }
@@ -2046,7 +2058,7 @@ function Correr-Motor([string]$k, [string]$png, [string]$tipo, [int]$w, [int]$h,
     $out = Join-Path $tmp ('r_{0}_nitido.png' -f $nn)
     Redim-Png $png $out $finalLong
     $como = 'NITIDO'
-  } elseif ($script:MotorIaMau) {
+  } elseif ($script:MotorIaMau -and -not $script:ForcarIA) {
     # ja se viu nesta sessao que a placa nao aguenta a IA: vai direto ao NITIDO, sem esperar
     $out = Join-Path $tmp ('r_{0}_nitido.png' -f $nn); Redim-Png $png $out $finalLong; $como = 'NITIDO'
   } else {
@@ -2088,12 +2100,17 @@ function Cmp-Gerar([string]$k) {
   $C = $script:Cmp
   if ($C.imgs.ContainsKey($k)) { return $true }
   $C.info.Text = "A gerar $(Rotulo $k)...  aguarde - podes carregar em PARAR"
-  $C.bar.Visible = $true; $C.bar.Iniciar(); [Windows.Forms.Application]::DoEvents()
+  $C.bar.Value = 0; $C.bar.Iniciar(); $C.bar.Refresh()
+  # o utilizador escolheu este modo: tenta mesmo a IA (ate 60 min; o PARAR cancela) e mostra o progresso real na barra
+  $script:ForcarIA = $true; $script:UpsLimite = 3600
+  $script:ProgCb = { param($v) if ($v -gt 0) { $script:Cmp.bar.Value = [Math]::Max(1, [Math]::Min(99, $v)) } }
+  $C.form.Refresh(); [Windows.Forms.Application]::DoEvents()
   foreach ($bb in $C.btns.Values) { $bb.Enabled = $false }
   $C.gerando = $true
   try {
     $r = @(Correr-Motor $k $C.png $C.tipo $C.w $C.h $C.tmp $C.nn)[-1]
     [void]$C.gerados.Add($r.ficheiro); $C.res[$k] = $r
+    if ($k -ne 'nitido' -and $k -ne 'youcam' -and $r.como -like 'NITIDO*') { $C.info.Text = "$(Rotulo $k) nao conseguiu correr neste PC (placa grafica) - a imagem mostrada e NITIDO." }
     $img = [ES]::Load($r.ficheiro); $C.imgs[$k] = $img
     if ($img.Width * $img.Height -gt $C.fw * $C.fh) { $C.fw = $img.Width; $C.fh = $img.Height; $C.ba.SetFrame($img.Width, $img.Height) }
     return $true
@@ -2101,8 +2118,8 @@ function Cmp-Gerar([string]$k) {
     if ($script:Parar) { return $false }
     $C.info.Text = "$(Rotulo $k) nao deu: $($_.Exception.Message)"; return $false
   } finally {
-    $C.gerando = $false
-    $C.bar.Parar(); $C.bar.Visible = $false
+    $C.gerando = $false; $script:ForcarIA = $false; $script:UpsLimite = $null; $script:ProgCb = $null
+    $C.bar.Parar(); $C.bar.Value = 0
     foreach ($bb in $C.btns.Values) { $bb.Enabled = $true }
     if ($script:Parar) { try { $C.form.Close() } catch { } }
   }
@@ -2185,7 +2202,7 @@ function Mostrar-Comparacao([string]$orig, $resultados, [string]$pre, [string]$n
   $bP = New-Object EasyButton; $bP.SetEstilo(2); $bP.Text = 'Parar'; $bP.Font = $fB; $bP.Size = New-Object Drawing.Size 80, 30; $bP.Location = New-Object Drawing.Point $xb, $yb
   $bS = New-Object EasyButton; $bS.SetEstilo(2); $bS.Text = 'Saltar'; $bS.Font = $fB; $bS.Size = New-Object Drawing.Size 80, 30; $bS.Location = New-Object Drawing.Point ($xb + 96), $yb
   $bT = New-Object EasyButton; $bT.SetEstilo(2); $bT.Text = 'Todas'; $bT.Font = $fB; $bT.Size = New-Object Drawing.Size 80, 30; $bT.Location = New-Object Drawing.Point ($xb + 192), $yb
-  $bG = New-Object EasyButton; $bG.SetEstilo(2); $bG.Text = 'Save'; $bG.Font = $fB; $bG.Size = New-Object Drawing.Size 80, 30; $bG.Location = New-Object Drawing.Point ($xb + 288), $yb
+  $bG = New-Object EasyButton; $bG.SetEstilo(2); $bG.Text = 'TIFF'; $bG.Font = $fB; $bG.Size = New-Object Drawing.Size 80, 30; $bG.Location = New-Object Drawing.Point ($xb + 288), $yb
   $bG.Add_Click({ Cmp-Fechar 'gravar' }); $bS.Add_Click({ Cmp-Fechar 'saltar' }); $bP.Add_Click({ Cmp-Fechar 'parar' })
   $bT.Add_Click({ $script:Cmp.chk.Checked = $true; Cmp-Fechar 'gravar' })
 
@@ -2204,11 +2221,11 @@ function Mostrar-Comparacao([string]$orig, $resultados, [string]$pre, [string]$n
   $dica.Font = New-Object Drawing.Font 'Segoe UI', 8
   $dica.Location = New-Object Drawing.Point 16, ($y0 + 79 - [int]([Windows.Forms.TextRenderer]::MeasureText($dica.Text, $dica.Font).Height / 2))
 
-  # barra 'a gerar' numa faixa propria por baixo da imagem (NAO tapa a imagem; aparece so ao gerar)
+  # barra 'a gerar': todo o comprimento, por baixo da imagem e por cima dos modos (enche enquanto gera)
   $cbar = New-Object EasyProgress; $cbar.Height = 16; $cbar.Width = $W - 28
-  $cbar.Location = New-Object Drawing.Point 14, ($H - 182 - 22); $cbar.Visible = $false; $C.bar = $cbar
+  $cbar.Location = New-Object Drawing.Point 14, ($H - 182 - 20); $cbar.Visible = $true; $C.bar = $cbar
 
-  $frm.Controls.AddRange(@($ba, $lE, $cb, $lD, $lN, $tN, $bG, $bS, $bP, $bT, $qb, $dica, $cbar))
+  $frm.Controls.AddRange(@($ba, $lE, $cb, $lN, $tN, $bG, $bS, $bP, $bT, $qb, $dica, $cbar))
   $frm.Add_KeyDown({ param($s, $e)
     if ($script:Cmp.tNome.Focused) { if ($e.KeyCode -eq 'Return') { Cmp-Fechar 'gravar' }; return }
     $n = [int]$e.KeyCode - [int][Windows.Forms.Keys]::D1
@@ -2286,11 +2303,11 @@ function Tratar-Cdr([string]$cdr, [string]$destino, [string]$motor, [bool]$forca
   else { $sub = [IO.Path]::GetFileNameWithoutExtension($cdr) }
   $sub = ($sub -replace '[\\/:*?"<>|]', '_').Trim().TrimEnd('.'); if (-not $sub) { $sub = 'EasyScan' }
   $pasta = Join-Path $destino $sub
-  # dentro do CorelDRAW (colocar na pagina 2): os TIFF ficam dentro do .cdr, nao e preciso pasta no Ambiente de Trabalho
-  $soCorel = $colocarCorel -and ([IO.Path]::GetExtension($cdr).ToLower() -eq '.cdr') -and ($script:Formato -eq 'tif') -and (Test-Path -LiteralPath $CorelVbs)
-  $pastaFinal = $pasta
-  if ($soCorel) { $pasta = Join-Path $tmp 'tiff' }
-  $feitoC = $false
+  $ext0 = [IO.Path]::GetExtension($cdr).ToLower()
+  if ($script:ModoCorel -and ($ext0 -eq '.cdr' -or $ext0 -eq '.ai')) {
+    $pasta = Join-Path $env:LOCALAPPDATA ('EasyScan\Corel\' + $sub + '_' + (Get-Date -Format 'yyyyMMdd_HHmmss'))
+    $res.semPasta = $true; $colocarCorel = $true
+  }
   try {
     Log "--- $nomeCdr"
     $bmpDir = Join-Path $tmp 'bitmaps'; $nomeBase = ''; $ePdf = $false
@@ -2377,9 +2394,9 @@ function Tratar-Cdr([string]$cdr, [string]$destino, [string]$motor, [bool]$forca
             Log "$tag -> '$nome' ($tipo), $(Rotulo $k)..."
             $escolhido = @(Correr-Motor $k $f.FullName $tipo $w $h $tmp $nn)[-1]; [void]$gerados.Add($escolhido.ficheiro)
           }
-          if (-not (Test-Path -LiteralPath $pasta)) { New-Item -ItemType Directory -Force $pasta | Out-Null; if (-not $soCorel) { Log "  pasta: $pasta" } }
+          if (-not (Test-Path -LiteralPath $pasta)) { New-Item -ItemType Directory -Force $pasta | Out-Null; if (-not $res.semPasta) { Log "  pasta: $pasta" } }
           $res.pasta = $pasta
-          $fmt = $script:Formato; if ($fmt -notin @('tif', 'png', 'jpg')) { $fmt = 'tif' }
+          $fmt = $script:Formato; if ($fmt -notin @('tif', 'png', 'jpg') -or $res.semPasta) { $fmt = 'tif' }
           $tif = Caminho-Livre $pasta $nome ('.' + $fmt)
           $tam = [YcTiff]::Go($escolhido.ficheiro, $f.FullName, $tif, $fmt)
           [void]$pares.Add("${w}x${h};*;" + [IO.Path]::GetFileName($tif))
@@ -2399,35 +2416,25 @@ function Tratar-Cdr([string]$cdr, [string]$destino, [string]$motor, [bool]$forca
       try { Colocar-Illustrator $cdr $res.pasta $pares $tmp } catch { if ($script:Parar) { throw }; Log "  (Colocar no Illustrator falhou: $($_.Exception.Message))" }
     }
     elseif ($colocarCorel -and -not $nomeBase -and -not $ePdf -and $pares.Count -gt 0) {
-      if ($script:Formato -ne 'tif') {
+      if ($script:Formato -ne 'tif' -and -not $res.semPasta) {
         Log '  (Colocar no Corel: so funciona com TIFF - ignorado.)'
       } elseif (-not (Test-Path -LiteralPath $CorelVbs)) {
         Log '  (Colocar no Corel: falta o corel_pagina2_tiff.vbs.)'
       } else {
         try {
           $mapa = Join-Path $res.pasta 'mapa.txt'
-          Set-Content -LiteralPath $mapa -Value ($pares -join [Environment]::NewLine) -Encoding UTF8
+          [IO.File]::WriteAllText($mapa, ($pares -join [Environment]::NewLine), [Text.Encoding]::Default)   # sem BOM: o VBScript le em ANSI
           Log '  A colocar os TIFF na pagina 2 do CorelDRAW (tem de estar aberto)...'
           $saidaC = Join-Path $tmp 'corel.txt'
           $pc = Start-Process -FilePath 'cscript.exe' -ArgumentList @('//nologo', "`"$CorelVbs`"", "`"$cdr`"", "`"$($res.pasta)`"", "`"$mapa`"") -WindowStyle Hidden -PassThru -RedirectStandardOutput $saidaC
           while (-not $pc.HasExited) { Esperar 300 }
-          $okC = $false
-          if (Test-Path $saidaC) { foreach ($ln in (Get-Content -LiteralPath $saidaC)) { if ($ln.Trim()) { Log "    $ln" }; if ($ln -match 'Trocados:\s*([1-9]\d*)') { $okC = $true } } }
-          if ($okC) { Log '  Pagina 2 criada. Veja no CorelDRAW e guarde (Ctrl+S) se estiver bem.' }
-          else { Log '  (O CorelDRAW nao trocou as imagens.)' }
-        } catch { $okC = $false; Log "  (Colocar no Corel falhou: $($_.Exception.Message))" }
-        if ($soCorel -and $okC) { $feitoC = $true; $res.pasta = '' }   # os TIFF ja estao dentro do .cdr: a pasta temporaria e apagada no fim
+          if (Test-Path $saidaC) { foreach ($ln in (Get-Content -LiteralPath $saidaC)) { if ($ln.Trim()) { Log "    $ln" } } }
+          Log '  Pagina 2 criada. Veja no CorelDRAW e guarde (Ctrl+S) se estiver bem.'
+        } catch { Log "  (Colocar no Corel falhou: $($_.Exception.Message))" }
       }
     }
     return $res
   } finally {
-    # TIFF que nao chegaram a entrar no CorelDRAW (erro ou PARAR): vao para a pasta normal, para nao se perderem
-    if ($soCorel -and -not $feitoC -and (Test-Path -LiteralPath $pasta)) {
-      try {
-        $tfs = @(Get-ChildItem -LiteralPath $pasta -Filter '*.tif')
-        if ($tfs.Count) { New-Item -ItemType Directory -Force $pastaFinal | Out-Null; $tfs | Copy-Item -Destination $pastaFinal -Force; $res.pasta = $pastaFinal; Log "  Os TIFF ficaram em: $pastaFinal" }
-      } catch { }
-    }
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue   # apaga PNG e ficheiros temporarios
   }
 }
@@ -2455,7 +2462,7 @@ function Iniciar {
     foreach ($cdr in @($script:Fila)) {
       $r = @(Tratar-Cdr $cdr $destino $script:Motor $chkTexto.Checked $chkPreview.Checked $chkYce.Checked $chkCorel.Checked)[-1]
       foreach ($k in @('ok', 'mantidos', 'erros')) { $tot[$k] += $r[$k] }
-      if ($r.pasta -and -not $pastas.Contains($r.pasta)) { [void]$pastas.Add($r.pasta) }
+      if ($r.pasta -and -not $r.semPasta -and -not $pastas.Contains($r.pasta)) { [void]$pastas.Add($r.pasta) }
     }
     Log ("CONCLUIDO: {0} TIFF gravados, {1} mantidos, {2} com erro." -f $tot.ok, $tot.mantidos, $tot.erros)
     foreach ($pa in $pastas) { Start-Process explorer.exe "`"$pa`"" }
@@ -2794,6 +2801,10 @@ try {
 } catch { Log "Aviso (icone/atalho): $($_.Exception.Message)" }
 
 if ($Ficheiros) { Juntar-Ficheiros $Ficheiros }
+if ($script:ModoCorel) {
+  try { $chkCorel.Checked = $true; $chkCorel.Enabled = $false } catch { }
+  Log 'Aberto a partir do CorelDRAW / Illustrator: as imagens melhoradas vao direto para a pagina 2 (sem pasta no Ambiente de Trabalho).'
+}
 Log 'Arraste um .cdr, .ai, .pdf ou imagens (JPG, PNG, TIF), confirme a pasta e carregue em MELHORAR.'
 try { [void]$form.ShowDialog() }
 catch {
