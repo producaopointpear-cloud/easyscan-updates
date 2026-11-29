@@ -33,10 +33,10 @@ Do Until ts.AtEndOfStream
 Loop
 ts.Close
 
-Dim usado()
+Dim usado(), porProporcao
 Function FindTif(px, nm)
   Dim r, k, a, wh, bw, bh, ar, best, bestD, dd
-  FindTif = ""
+  FindTif = "" : porProporcao = False
   If UBound(rules) < 0 Then Exit Function
   ReDim Preserve usado(UBound(rules))
   ' 1) mesmo tamanho em pixeis
@@ -64,20 +64,13 @@ Function FindTif(px, nm)
       End If
     End If
   Next
-  If best >= 0 Then FindTif = rules(best)(2) : usado(best) = True : WScript.Echo "  (por proporcao) " & px & " -> " & rules(best)(0)
+  If best >= 0 Then FindTif = rules(best)(2) : usado(best) = True : porProporcao = True : WScript.Echo "  (por proporcao) " & px & " -> " & rules(best)(0)
 End Function
 
 ' pedaco recortado (ex.: sangrias "BleedEasy" do EasyPrint): a forma nao tem a proporcao do bitmap -> nao se troca
 Function Recortada(sh)
-  Dim bw, bh, sw, sh2
   Recortada = False
   If InStr(1, sh.Name, "BleedEasy", 1) > 0 Then Recortada = True : Exit Function
-  bw = sh.Bitmap.SizeWidth : bh = sh.Bitmap.SizeHeight
-  sw = sh.SizeWidth : sh2 = sh.SizeHeight
-  If Abs((sh.RotationAngle Mod 180) - 90) < 1 Then sw = sh.SizeHeight : sh2 = sh.SizeWidth
-  If bw > 0 And bh > 0 And sw > 0 And sh2 > 0 Then
-    If Abs((sw / sh2) / (bw / bh) - 1) > 0.03 Then Recortada = True
-  End If
 End Function
 
 ' --- pagina 2 = copia da pagina 1 (se ja existir uma pagina "TIFF melhorados (EASY SCAN)", e apagada e refeita)
@@ -138,7 +131,9 @@ For i = 0 To n - 1
     If ns.Type <> 5 Then WScript.Echo "ERRO: importacao falhou em " & f : WScript.Quit 2
     ' mantem a proporcao do TIFF (nunca esticar): cabe dentro do tamanho da imagem original, centrado
     nw = ns.SizeWidth : nh = ns.SizeHeight
-    If nw > 0 And nh > 0 Then
+    If porProporcao = False Then
+      ns.SetSize w, h          ' mesma imagem (mesmos pixeis): ocupa exatamente o lugar da original
+    ElseIf nw > 0 And nh > 0 Then
       kk = w / nw : If h / nh < kk Then kk = h / nh
       ns.SetSize nw * kk, nh * kk
     Else

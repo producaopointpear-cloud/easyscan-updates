@@ -36,7 +36,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '4.9'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '5.0'   # numero da versao (para a atualizacao automatica)
 $EsProxy   = 'https://www.graphicproducerprinter.pt/api'   # servidor: nomes por IA e Telegram sem chaves no PC do cliente
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
@@ -2311,6 +2311,7 @@ function Tratar-Cdr([string]$cdr, [string]$destino, [string]$motor, [bool]$forca
   # dentro do CorelDRAW (colocar na pagina 2): os TIFF ficam dentro do .cdr, nao e preciso pasta no Ambiente de Trabalho
   $soCorel = $colocarCorel -and ([IO.Path]::GetExtension($cdr).ToLower() -eq '.cdr') -and ($script:Formato -eq 'tif' -or $res.semPasta) -and (Test-Path -LiteralPath $CorelVbs)
   $pastaFinal = Join-Path $destino $sub
+  if ($res.semPasta) { $pastaFinal = $pasta }   # aberto pelo botao do Corel: nunca cria pasta no Ambiente de Trabalho
   if ($soCorel) { $pasta = Join-Path $tmp 'tiff' }
   $feitoC = $false
   try {
