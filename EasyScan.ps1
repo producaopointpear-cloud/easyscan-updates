@@ -82,7 +82,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '5.5'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '5.6'   # numero da versao (para a atualizacao automatica)
 $EsProxy   = 'https://www.graphicproducerprinter.pt/api'   # servidor: nomes por IA e Telegram sem chaves no PC do cliente
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
@@ -1377,7 +1377,7 @@ $JSX_AI = @'
 
 # ------------------------------------------------------------------ configuracao (fica neste PC, nao na pasta partilhada)
 function Ler-Config {
-  $c = [ordered]@{ destino = ''; motor = 'auto'; formato = 'tif'; preview = 'True'; youcamCmp = 'False'; anthropicKey = ''; modelo = 'claude-haiku-5-5'; chrome = ''; tgToken = ''; tgChat = ''; tgAviso = 'False'; tgGate = 'False'; tgMensagem = 'Autoriza abrir o EasyScan?'; tgNome = ''; updateUrl = ''; tgPendente = ''; tgPendTxt = '' }
+  $c = [ordered]@{ destino = ''; motor = 'auto'; formato = 'tif'; preview = 'True'; youcamCmp = 'False'; anthropicKey = ''; modelo = 'claude-haiku-5-5'; chrome = ''; tgToken = ''; tgChat = ''; tgAviso = 'False'; tgGate = 'False'; tgMensagem = 'Autoriza abrir o EasyScan?'; tgNome = ''; updateUrl = ''; tgPendente = ''; tgPendTxt = ''; iaTeste = '' }
   # le o config da pasta primeiro (traz a chave e o updateUrl) e depois o de AppData por cima;
   # so sobrepoe valores preenchidos, por isso um AppData antigo com campos vazios nao apaga a chave boa
   foreach ($src in @((Join-Path $Aqui 'config.json'), $CfgFile)) {
@@ -1861,7 +1861,7 @@ function Texto-Licenca {
   return 'Período de avaliação terminado'
 }
 function Mostrar-Acerca {
-  $f = New-Object EasyForm; $f.Titulo = 'ACERCA DE'; $f.ClientSize = New-Object Drawing.Size 340, 250; $f.StartPosition = 'CenterParent'
+  $f = New-Object EasyForm; $f.Titulo = 'INFORMAÇÕES'; $f.ClientSize = New-Object Drawing.Size 340, 250; $f.StartPosition = 'CenterParent'
   $lg = New-Object EasyLogo; $lg.Size = New-Object Drawing.Size 64, 62; $lg.Location = New-Object Drawing.Point 20, 52
   $n = New-Object Windows.Forms.Label; $n.Text = 'EasyScan'; $n.AutoSize = $true; $n.Font = New-Object Drawing.Font 'Segoe UI', 14, ([Drawing.FontStyle]::Bold); $n.Location = New-Object Drawing.Point 98, 52
   $v = New-Object Windows.Forms.Label; $v.Text = "Versão $EsVersao"; $v.AutoSize = $true; $v.Font = New-Object Drawing.Font 'Segoe UI', 9.5; $v.Location = New-Object Drawing.Point 100, 84
@@ -1869,11 +1869,47 @@ function Mostrar-Acerca {
   $li = New-Object Windows.Forms.Label; $li.Text = (Texto-Licenca); $li.AutoSize = $false; $li.TextAlign = 'MiddleCenter'
   $li.Font = New-Object Drawing.Font 'Segoe UI', 10.5, ([Drawing.FontStyle]::Bold); $li.BackColor = [Drawing.Color]::Black; $li.ForeColor = [ES]::Amarelo
   $li.Size = New-Object Drawing.Size 300, 34; $li.Location = New-Object Drawing.Point 20, 156
+  $pg = New-Object Windows.Forms.Label; $pg.AutoSize = $true; $pg.Font = New-Object Drawing.Font 'Segoe UI', 8.5; $pg.Location = New-Object Drawing.Point 20, 194
+  $pg.Text = $(if ("$($script:Cfg.iaTeste)" -like 'falha*') { 'Placa gráfica: só modo NÍTIDO' } elseif ("$($script:Cfg.iaTeste)" -like 'ok*') { 'Placa gráfica: todos os modos de IA disponíveis' } else { '' })
   $c = New-Object Windows.Forms.Label; $c.Text = [char]0x00A9 + ' Graphic Producer 2026'; $c.AutoSize = $true; $c.ForeColor = [Drawing.Color]::FromArgb(110, 110, 110); $c.Font = New-Object Drawing.Font 'Segoe UI', 8; $c.Location = New-Object Drawing.Point 20, 214
   $ok = New-Object EasyButton; $ok.Text = 'OK'; $ok.SetDestaque($true); $ok.Size = New-Object Drawing.Size 90, 32; $ok.Location = New-Object Drawing.Point 230, 206
   $ok.Add_Click({ $f.Close() })
-  $f.Controls.AddRange(@($lg, $n, $v, $se, $li, $c, $ok))
+  $f.Controls.AddRange(@($lg, $n, $v, $se, $li, $pg, $c, $ok))
   [void]$f.ShowDialog($form)
+}
+# ---- placa grafica: aviso quando a IA nao corre neste computador (so o modo NITIDO)
+function Aviso-SoNitido([string]$porque = 'placa') {
+  if ($porque -eq 'grande') {
+    $t = "A placa gráfica deste computador não teve capacidade para tratar esta imagem com inteligência artificial (a imagem é muito grande para este computador).`n`nFoi usado o modo NÍTIDO, que melhora a definição das letras e dos contornos, mas não reconstrói o detalhe da imagem.`n`nEm imagens mais pequenas, os modos NOVA, LUMA, VIVID e PRIME podem funcionar neste computador."
+  } else {
+    $t = "A placa gráfica deste computador não consegue trabalhar com a inteligência artificial dos modos NOVA, LUMA, VIVID e PRIME.`n`nNeste computador está disponível apenas o modo NÍTIDO, que melhora a definição das letras e dos contornos, mas não reconstrói o detalhe da imagem.`n`nPara tirar todo o partido do EasyScan, recomendamos um computador com placa gráfica dedicada (consulte os Requisitos em graphicproducerprinter.pt/easyscan)."
+  }
+  try { [void][EasyBox]::Show($t, 'EasyScan - placa gráfica', 'OK', 'Warning') } catch { }
+}
+# teste rapido da IA numa imagem pequena (so depois de o motor estar descarregado; uma vez por versao)
+function Testar-IA {
+  if (-not (Test-Path -LiteralPath $UpsBin) -or -not (Test-Path -LiteralPath (Join-Path $UpsModels 'upscayl-standard-4x.bin'))) { return }
+  if ("$($script:Cfg.iaTeste)" -like "ok*") { return }
+  if ("$($script:Cfg.iaTeste)" -like "falha*") { $script:MotorIaMau = $true; Log 'Aviso: a placa gráfica deste computador só permite o modo NÍTIDO.'; return }
+  $d = Join-Path $env:TEMP ('es_teste_' + [guid]::NewGuid().ToString('N'))
+  try {
+    New-Item -ItemType Directory -Force $d | Out-Null
+    $in = Join-Path $d 'in.png'; $out = Join-Path $d 'out.png'
+    $b = New-Object Drawing.Bitmap 64, 64
+    $g = [Drawing.Graphics]::FromImage($b); $g.Clear([Drawing.Color]::White)
+    $g.FillEllipse([Drawing.Brushes]::OrangeRed, 8, 8, 48, 48); $g.DrawString('Aa', (New-Object Drawing.Font 'Arial', 14, ([Drawing.FontStyle]::Bold)), [Drawing.Brushes]::Black, 14, 20); $g.Dispose()
+    $b.Save($in, [Drawing.Imaging.ImageFormat]::Png); $b.Dispose()
+    $ok = $false
+    $script:UpsLimite = 60
+    try { $script:UpsPronto = $true; Melhorar-Upscayl $in 'upscayl-standard-4x' 4 $out; $ok = (Test-Path -LiteralPath $out) -and -not (Imagem-Preta $out) } catch { $ok = $false }
+    $script:UpsLimite = $null
+    if ($ok) { $script:Cfg.iaTeste = 'ok ' + $EsVersao; Gravar-Config }
+    else {
+      $script:Cfg.iaTeste = 'falha ' + $EsVersao; Gravar-Config; $script:MotorIaMau = $true
+      Log 'Aviso: a placa gráfica deste computador só permite o modo NÍTIDO.'
+      Aviso-SoNitido 'placa'
+    }
+  } catch { } finally { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }
 }
 function Portao-Telegram {
   if (Es-Admin) { return $true }
@@ -2278,6 +2314,7 @@ function Correr-Motor([string]$k, [string]$png, [string]$tipo, [int]$w, [int]$h,
     } catch {
       if ($script:Parar) { throw }   # foi o utilizador a parar: nao continua
       $script:MotorIaMau = $true   # esta placa nao aguenta a IA: as proximas vao direto ao NITIDO
+      if ("$($_.Exception.Message)" -match 'demorar') { if (-not $script:AvisoIA) { $script:AvisoIA = 'grande' } } else { $script:AvisoIA = 'placa' }
       # placa grafica nao aguenta o modo IA, saiu a preto ou demorou demais: usar NITIDO, sem IA
       Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
       $out = Join-Path $tmp ('r_{0}_nitido_auto.png' -f $nn)
@@ -2690,6 +2727,7 @@ function Iniciar {
       if ($r.pasta -and -not $r.semPasta -and -not $pastas.Contains($r.pasta)) { [void]$pastas.Add($r.pasta) }
     }
     Log ("CONCLUIDO: {0} TIFF gravados, {1} mantidos, {2} com erro." -f $tot.ok, $tot.mantidos, $tot.erros)
+    if ($script:AvisoIA -and -not $script:AvisoIAMostrado) { $script:AvisoIAMostrado = $true; Aviso-SoNitido $script:AvisoIA }
     foreach ($pa in $pastas) { Start-Process explorer.exe "`"$pa`"" }
     $script:Fila.Clear(); $drop.Textos('Arrasta para aqui CorelDRAW, Illustrator, PDF ou imagens', '(.cdr  .ai  .pdf  .jpg  .png  .tif)  ou clica para escolher')
   } catch {
@@ -2826,7 +2864,7 @@ if (-not (Verificar-Licenca)) { exit }
 # avaliacao por utilizacoes (contadas em cada MELHORAR, dentro de Iniciar)
 
 $form = New-Object EasyForm
-$form.Titulo = $(if (Es-Admin) { 'EASY SCAN  -  ADMIN' } else { 'EASY SCAN' }); $form.Text = 'EasyScan'; $form.PodeMin = $true; $form.ClientSize = New-Object Drawing.Size 380, 826
+$form.Titulo = $(if (Es-Admin) { 'EASY SCAN   -   ADMINISTRADOR' } else { 'EASY SCAN' }); $form.Text = 'EasyScan'; $form.PodeMin = $true; $form.ClientSize = New-Object Drawing.Size 380, 826
 $M = 22; $L = 336
 
 $drop = New-Object EasyDrop; $drop.Location = New-Object Drawing.Point $M, 52; $drop.Size = New-Object Drawing.Size $L, 92
@@ -2935,9 +2973,18 @@ $ver.Location = New-Object Drawing.Point ($form.ClientSize.Width - 14 - [Windows
 
 $form.ClientSize = New-Object Drawing.Size 380, (826 + [int]($dy / 2))
 # botao ACERCA DE, na barra de cima: versao, numero de serie e validade da licenca
-$btnAcerca = New-Object EasyButton; $btnAcerca.Text = 'ACERCA DE'; $btnAcerca.Font = New-Object Drawing.Font 'Segoe UI', 7.5, ([Drawing.FontStyle]::Bold)
-$btnAcerca.Size = New-Object Drawing.Size 76, 22; $btnAcerca.Location = New-Object Drawing.Point ($form.ClientSize.Width - 76 - 82), 7
+$btnAcerca = New-Object Windows.Forms.Label; $btnAcerca.AutoSize = $false; $btnAcerca.Size = New-Object Drawing.Size 24, 24
+$btnAcerca.Location = New-Object Drawing.Point ($form.ClientSize.Width - 76 - 30), 6; $btnAcerca.BackColor = [Drawing.Color]::Transparent; $btnAcerca.Cursor = [Windows.Forms.Cursors]::Hand
+$btnAcerca.Add_Paint({
+  param($sd, $e)
+  $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'; $g.TextRenderingHint = 'AntiAliasGridFit'
+  $g.FillEllipse([Drawing.Brushes]::Black, 1, 1, 21, 21)
+  $fi = New-Object Drawing.Font 'Georgia', 11, ([Drawing.FontStyle]::Bold)
+  $br = New-Object Drawing.SolidBrush ([ES]::Amarelo); $sf = New-Object Drawing.StringFormat; $sf.Alignment = 'Center'; $sf.LineAlignment = 'Center'
+  $g.DrawString('i', $fi, $br, (New-Object Drawing.RectangleF 1, 1, 21, 21), $sf); $br.Dispose(); $fi.Dispose()
+})
 $btnAcerca.Add_Click({ Mostrar-Acerca })
+$tip.SetToolTip($btnAcerca, 'Informações')
 $form.Controls.AddRange(@($cpy, $drop, $lbl, $txtDestino, $btnPasta, $lblM, $chkPreview, $chkYce, $chkTexto, $chkCorel, $btnIniciar, $script:barra, $txtLog, $btnDef, $btnAbrir, $logo, $ver, $btnAcerca))
 
 function Escolher-Motor([string]$m) {
@@ -3031,7 +3078,7 @@ try {
 } catch { Log "Aviso (icone/atalho): $($_.Exception.Message)" }
 
 if ($Ficheiros) { Juntar-Ficheiros $Ficheiros }
-$form.Add_Shown({ try { Uso-Arranque } catch { } })
+$form.Add_Shown({ try { Uso-Arranque } catch { }; try { Testar-IA } catch { } })
 if ($script:ModoCorel) {
   try { $chkCorel.Checked = $true; $chkCorel.Enabled = $false } catch { }
   Log 'Aberto a partir do CorelDRAW / Illustrator: as imagens melhoradas vao direto para a pagina 2 (sem pasta no Ambiente de Trabalho).'
