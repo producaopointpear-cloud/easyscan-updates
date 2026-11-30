@@ -82,7 +82,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '5.3'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '5.4'   # numero da versao (para a atualizacao automatica)
 $EsProxy   = 'https://www.graphicproducerprinter.pt/api'   # servidor: nomes por IA e Telegram sem chaves no PC do cliente
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
@@ -1819,10 +1819,9 @@ function Uso-Arranque {
   if ($novo) {
     Aviso-Telegram "EasyScan - nova instalacao`nSerie: $serie"
     try {
-      [void][EasyBox]::Show("O EasyScan está em permanente evolução, à procura das melhores soluções de inteligência artificial para o tratamento de imagem.`n`nPara isso, envia dados técnicos de utilização: o número de série do programa e o número de imagens tratadas. As suas imagens e os seus ficheiros nunca são enviados.", 'EasyScan', 'OK', 'Information')
+      [void][EasyBox]::Show("O EasyScan está em permanente evolução, à procura das melhores soluções de inteligência artificial para o tratamento de imagem.`n`nPara isso, envia dados técnicos: o número de série do programa. As suas imagens e os seus ficheiros nunca são enviados.", 'EasyScan', 'OK', 'Information')
     } catch { }
   }
-  Uso-EnviarDia
 }
 # resumo do dia anterior (um aviso por dia, so se houve utilizacao)
 function Uso-EnviarDia {
@@ -2662,7 +2661,6 @@ function Iniciar {
       if ($r.pasta -and -not $r.semPasta -and -not $pastas.Contains($r.pasta)) { [void]$pastas.Add($r.pasta) }
     }
     Log ("CONCLUIDO: {0} TIFF gravados, {1} mantidos, {2} com erro." -f $tot.ok, $tot.mantidos, $tot.erros)
-    Uso-Contar @($script:Fila).Count $tot.ok
     foreach ($pa in $pastas) { Start-Process explorer.exe "`"$pa`"" }
     $script:Fila.Clear(); $drop.Textos('Arrasta para aqui CorelDRAW, Illustrator, PDF ou imagens', '(.cdr  .ai  .pdf  .jpg  .png  .tif)  ou clica para escolher')
   } catch {
