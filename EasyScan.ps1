@@ -82,7 +82,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '5.2'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '5.3'   # numero da versao (para a atualizacao automatica)
 $EsProxy   = 'https://www.graphicproducerprinter.pt/api'   # servidor: nomes por IA e Telegram sem chaves no PC do cliente
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
@@ -1787,6 +1787,66 @@ function Pedir-Pagamento {
   [void]$f.ShowDialog()
   return $script:NomeVal
 }
+# ---- avisos de utilizacao (numero de serie do programa, versao, imagens tratadas; nunca imagens nem ficheiros)
+function Es-Serie {
+  $f = Join-Path $CfgDir 'serie.dat'
+  if (Test-Path -LiteralPath $f) { $v = (Get-Content -LiteralPath $f -Raw).Trim(); if ($v) { return $v } }
+  $g = ([guid]::NewGuid().ToString('N')).ToUpper()
+  $v = 'ES-' + $g.Substring(0, 4) + '-' + $g.Substring(4, 4) + '-' + $g.Substring(8, 4)
+  try { New-Item -ItemType Directory -Force $CfgDir | Out-Null; Set-Content -LiteralPath $f -Value $v -Encoding ASCII } catch { }
+  return $v
+}
+# envia em segundo plano (nao atrasa o programa; se falhar, nao faz nada)
+function Aviso-Telegram([string]$texto) {
+  try {
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript({
+      param($proxy, $tok, $chat, $txt)
+      try {
+        $b = [Text.Encoding]::UTF8.GetBytes((@{ chat_id = "$chat"; text = $txt } | ConvertTo-Json -Compress))
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        if ($tok) { Invoke-RestMethod -Uri "https://api.telegram.org/bot$tok/sendMessage" -Method Post -TimeoutSec 30 -ContentType 'application/json; charset=utf-8' -Body $b | Out-Null }
+        else { Invoke-RestMethod -Uri "$proxy/tg/sendMessage" -Method Post -TimeoutSec 30 -Headers @{ 'X-EasyScan' = '1' } -ContentType 'application/json; charset=utf-8' -Body $b | Out-Null }
+      } catch { }
+    }).AddArgument($EsProxy).AddArgument($script:Cfg.tgToken).AddArgument($script:Cfg.tgChat).AddArgument($texto)
+    [void]$ps.BeginInvoke()
+  } catch { }
+}
+function Uso-Arranque {
+  if (Es-Admin) { return }
+  $novo = -not (Test-Path -LiteralPath (Join-Path $CfgDir 'serie.dat'))
+  $serie = Es-Serie
+  if ($novo) {
+    Aviso-Telegram "EasyScan - nova instalacao`nSerie: $serie"
+    try {
+      [void][EasyBox]::Show("O EasyScan está em permanente evolução, à procura das melhores soluções de inteligência artificial para o tratamento de imagem.`n`nPara isso, envia dados técnicos de utilização: o número de série do programa e o número de imagens tratadas. As suas imagens e os seus ficheiros nunca são enviados.", 'EasyScan', 'OK', 'Information')
+    } catch { }
+  }
+  Uso-EnviarDia
+}
+# resumo do dia anterior (um aviso por dia, so se houve utilizacao)
+function Uso-EnviarDia {
+  $f = Join-Path $CfgDir 'uso_dia.txt'
+  if (-not (Test-Path -LiteralPath $f)) { return }
+  try {
+    $l = (Get-Content -LiteralPath $f -Raw).Trim() -split ';'
+    $hoje = (Get-Date).ToString('yyyy-MM-dd')
+    if ($l.Count -ge 3 -and $l[0] -ne $hoje -and ([int]$l[1] -gt 0)) {
+      Aviso-Telegram ("EasyScan - utilizacao de {0}`nSerie: {1}`nFicheiros: {2}   Imagens tratadas: {3}" -f $l[0], (Es-Serie), $l[1], $l[2])
+      Set-Content -LiteralPath $f -Value "$hoje;0;0" -Encoding ASCII
+    }
+  } catch { }
+}
+function Uso-Contar([int]$ficheiros, [int]$imagens) {
+  if (Es-Admin) { return }
+  $f = Join-Path $CfgDir 'uso_dia.txt'; $hoje = (Get-Date).ToString('yyyy-MM-dd')
+  try {
+    Uso-EnviarDia
+    $fi = 0; $im = 0
+    if (Test-Path -LiteralPath $f) { $l = (Get-Content -LiteralPath $f -Raw).Trim() -split ';'; if ($l.Count -ge 3 -and $l[0] -eq $hoje) { $fi = [int]$l[1]; $im = [int]$l[2] } }
+    Set-Content -LiteralPath $f -Value ("{0};{1};{2}" -f $hoje, ($fi + $ficheiros), ($im + $imagens)) -Encoding ASCII
+  } catch { }
+}
 function Portao-Telegram {
   if (Es-Admin) { return $true }
   if ($script:Cfg.tgGate -ne 'True') { return $true }
@@ -2602,6 +2662,7 @@ function Iniciar {
       if ($r.pasta -and -not $r.semPasta -and -not $pastas.Contains($r.pasta)) { [void]$pastas.Add($r.pasta) }
     }
     Log ("CONCLUIDO: {0} TIFF gravados, {1} mantidos, {2} com erro." -f $tot.ok, $tot.mantidos, $tot.erros)
+    Uso-Contar @($script:Fila).Count $tot.ok
     foreach ($pa in $pastas) { Start-Process explorer.exe "`"$pa`"" }
     $script:Fila.Clear(); $drop.Textos('Arrasta para aqui CorelDRAW, Illustrator, PDF ou imagens', '(.cdr  .ai  .pdf  .jpg  .png  .tif)  ou clica para escolher')
   } catch {
@@ -2939,6 +3000,7 @@ try {
 } catch { Log "Aviso (icone/atalho): $($_.Exception.Message)" }
 
 if ($Ficheiros) { Juntar-Ficheiros $Ficheiros }
+$form.Add_Shown({ try { Uso-Arranque } catch { } })
 if ($script:ModoCorel) {
   try { $chkCorel.Checked = $true; $chkCorel.Enabled = $false } catch { }
   Log 'Aberto a partir do CorelDRAW / Illustrator: as imagens melhoradas vao direto para a pagina 2 (sem pasta no Ambiente de Trabalho).'
