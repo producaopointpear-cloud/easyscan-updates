@@ -82,7 +82,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '5.4'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '5.5'   # numero da versao (para a atualizacao automatica)
 $EsProxy   = 'https://www.graphicproducerprinter.pt/api'   # servidor: nomes por IA e Telegram sem chaves no PC do cliente
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
@@ -1694,7 +1694,7 @@ function Telegram-Autorizar([string]$nome, [string]$metodo = '') {
   $kb = @{ inline_keyboard = $linhas }
   $base = $script:Cfg.tgMensagem; if (-not $base) { $base = 'Pedido de acesso ao EasyScan' }
   $pag = ''; if ($metodo) { $pag = "`nPagamento: $metodo ($EsPagValor) - confirme que recebeu antes de autorizar" }
-  $txt = "EasyScan - PEDIDO DE SUBSCRICAO ANUAL ($EsPagValor)`nNome: $nome`nPC: $env:COMPUTERNAME$pag`n$base`nQuanto tempo autoriza?"
+  $txt = "EasyScan - PEDIDO DE SUBSCRICAO ANUAL ($EsPagValor)`nNome: $nome`nSerie: $(Es-Serie)`nPC: $env:COMPUTERNAME$pag`n$base`nQuanto tempo autoriza?"
   $msg = Telegram-Api 'sendMessage' @{ chat_id = "$($script:Cfg.tgChat)"; text = $txt; reply_markup = $kb }
   if (-not $msg.ok) { throw 'Nao consegui enviar o pedido.' }
   $msgId = $msg.result.message_id
@@ -1845,6 +1845,35 @@ function Uso-Contar([int]$ficheiros, [int]$imagens) {
     if (Test-Path -LiteralPath $f) { $l = (Get-Content -LiteralPath $f -Raw).Trim() -split ';'; if ($l.Count -ge 3 -and $l[0] -eq $hoje) { $fi = [int]$l[1]; $im = [int]$l[2] } }
     Set-Content -LiteralPath $f -Value ("{0};{1};{2}" -f $hoje, ($fi + $ficheiros), ($im + $imagens)) -Encoding ASCII
   } catch { }
+}
+function Texto-Licenca {
+  if (Es-Admin) { return 'Licença de administrador' }
+  $val = Join-Path $CfgDir 'validade.dat'
+  try {
+    if (Test-Path -LiteralPath $val) {
+      $t = [DateTime]::Parse((Get-Content -Raw -LiteralPath $val), $null, [Globalization.DateTimeStyles]::RoundtripKind)
+      if ((Get-Date) -lt $t) { if ($t.Year -ge 2100) { return 'Licença permanente' }; return ('Licença válida até ' + $t.ToLocalTime().ToString('dd-MM-yyyy')) }
+      return ('Licença expirou em ' + $t.ToLocalTime().ToString('dd-MM-yyyy'))
+    }
+  } catch { }
+  $u = Es-Usos
+  if ($u -lt $EsTrialUsos) { return "Período de avaliação: $u de $EsTrialUsos utilizações" }
+  return 'Período de avaliação terminado'
+}
+function Mostrar-Acerca {
+  $f = New-Object EasyForm; $f.Titulo = 'ACERCA DE'; $f.ClientSize = New-Object Drawing.Size 340, 250; $f.StartPosition = 'CenterParent'
+  $lg = New-Object EasyLogo; $lg.Size = New-Object Drawing.Size 64, 62; $lg.Location = New-Object Drawing.Point 20, 52
+  $n = New-Object Windows.Forms.Label; $n.Text = 'EasyScan'; $n.AutoSize = $true; $n.Font = New-Object Drawing.Font 'Segoe UI', 14, ([Drawing.FontStyle]::Bold); $n.Location = New-Object Drawing.Point 98, 52
+  $v = New-Object Windows.Forms.Label; $v.Text = "Versão $EsVersao"; $v.AutoSize = $true; $v.Font = New-Object Drawing.Font 'Segoe UI', 9.5; $v.Location = New-Object Drawing.Point 100, 84
+  $se = New-Object Windows.Forms.Label; $se.Text = "Número de série:  $(Es-Serie)"; $se.AutoSize = $true; $se.Font = New-Object Drawing.Font 'Segoe UI', 9.5; $se.Location = New-Object Drawing.Point 20, 130
+  $li = New-Object Windows.Forms.Label; $li.Text = (Texto-Licenca); $li.AutoSize = $false; $li.TextAlign = 'MiddleCenter'
+  $li.Font = New-Object Drawing.Font 'Segoe UI', 10.5, ([Drawing.FontStyle]::Bold); $li.BackColor = [Drawing.Color]::Black; $li.ForeColor = [ES]::Amarelo
+  $li.Size = New-Object Drawing.Size 300, 34; $li.Location = New-Object Drawing.Point 20, 156
+  $c = New-Object Windows.Forms.Label; $c.Text = [char]0x00A9 + ' Graphic Producer 2026'; $c.AutoSize = $true; $c.ForeColor = [Drawing.Color]::FromArgb(110, 110, 110); $c.Font = New-Object Drawing.Font 'Segoe UI', 8; $c.Location = New-Object Drawing.Point 20, 214
+  $ok = New-Object EasyButton; $ok.Text = 'OK'; $ok.SetDestaque($true); $ok.Size = New-Object Drawing.Size 90, 32; $ok.Location = New-Object Drawing.Point 230, 206
+  $ok.Add_Click({ $f.Close() })
+  $f.Controls.AddRange(@($lg, $n, $v, $se, $li, $c, $ok))
+  [void]$f.ShowDialog($form)
 }
 function Portao-Telegram {
   if (Es-Admin) { return $true }
@@ -2797,7 +2826,7 @@ if (-not (Verificar-Licenca)) { exit }
 # avaliacao por utilizacoes (contadas em cada MELHORAR, dentro de Iniciar)
 
 $form = New-Object EasyForm
-$form.Titulo = $(if (Es-Admin) { 'EASY SCAN   -   ADMINISTRADOR' } else { 'EASY SCAN' }); $form.Text = 'EasyScan'; $form.PodeMin = $true; $form.ClientSize = New-Object Drawing.Size 380, 826
+$form.Titulo = $(if (Es-Admin) { 'EASY SCAN  -  ADMIN' } else { 'EASY SCAN' }); $form.Text = 'EasyScan'; $form.PodeMin = $true; $form.ClientSize = New-Object Drawing.Size 380, 826
 $M = 22; $L = 336
 
 $drop = New-Object EasyDrop; $drop.Location = New-Object Drawing.Point $M, 52; $drop.Size = New-Object Drawing.Size $L, 92
@@ -2905,7 +2934,11 @@ $ver.Font = New-Object Drawing.Font 'Segoe UI', 10, ([Drawing.FontStyle]::Bold);
 $ver.Location = New-Object Drawing.Point ($form.ClientSize.Width - 14 - [Windows.Forms.TextRenderer]::MeasureText($ver.Text, $ver.Font).Width), (798 + [int]($dy / 2)); $ver.BackColor = [Drawing.Color]::Transparent
 
 $form.ClientSize = New-Object Drawing.Size 380, (826 + [int]($dy / 2))
-$form.Controls.AddRange(@($cpy, $drop, $lbl, $txtDestino, $btnPasta, $lblM, $chkPreview, $chkYce, $chkTexto, $chkCorel, $btnIniciar, $script:barra, $txtLog, $btnDef, $btnAbrir, $logo, $ver))
+# botao ACERCA DE, na barra de cima: versao, numero de serie e validade da licenca
+$btnAcerca = New-Object EasyButton; $btnAcerca.Text = 'ACERCA DE'; $btnAcerca.Font = New-Object Drawing.Font 'Segoe UI', 7.5, ([Drawing.FontStyle]::Bold)
+$btnAcerca.Size = New-Object Drawing.Size 76, 22; $btnAcerca.Location = New-Object Drawing.Point ($form.ClientSize.Width - 76 - 82), 7
+$btnAcerca.Add_Click({ Mostrar-Acerca })
+$form.Controls.AddRange(@($cpy, $drop, $lbl, $txtDestino, $btnPasta, $lblM, $chkPreview, $chkYce, $chkTexto, $chkCorel, $btnIniciar, $script:barra, $txtLog, $btnDef, $btnAbrir, $logo, $ver, $btnAcerca))
 
 function Escolher-Motor([string]$m) {
   if (-not $script:MotorBtns.Contains($m)) { $m = 'auto' }
