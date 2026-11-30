@@ -22,6 +22,52 @@ try {
 } catch { }
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+
+# Repor a transparencia da imagem original na imagem melhorada (algumas placas graficas devolvem o fundo a preto)
+Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+public static class EsAlpha {
+  // devolve 1 se repos o alfa, 0 se a original nao tem transparencia
+  public static int Repor(string original, string melhorada) {
+    using (var o = new Bitmap(original)) {
+      if (!Image.IsAlphaPixelFormat(o.PixelFormat)) return 0;
+      byte[] mel; int w, h, stride;
+      using (var m0 = new Bitmap(melhorada)) {
+        w = m0.Width; h = m0.Height;
+        // alfa da original esticado ao tamanho da melhorada
+        using (var a = new Bitmap(w, h, PixelFormat.Format32bppArgb)) {
+          using (var g = Graphics.FromImage(a)) {
+            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+            g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+            g.DrawImage(o, new Rectangle(0, 0, w, h));
+          }
+          var ra = a.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+          stride = ra.Stride; byte[] al = new byte[stride * h]; Marshal.Copy(ra.Scan0, al, 0, al.Length); a.UnlockBits(ra);
+          using (var m = new Bitmap(w, h, PixelFormat.Format32bppArgb)) {
+            using (var g = Graphics.FromImage(m)) { g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy; g.DrawImage(m0, new Rectangle(0, 0, w, h)); }
+            var rm = m.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+            mel = new byte[rm.Stride * h]; Marshal.Copy(rm.Scan0, mel, 0, mel.Length);
+            bool mudou = false;
+            for (int i = 3; i < mel.Length; i += 4) {
+              byte na = al[i];
+              if (mel[i] != na) { mudou = true; if (na < mel[i] || mel[i] == 255) mel[i] = na; }
+            }
+            if (!mudou) { m.UnlockBits(rm); return 0; }
+            Marshal.Copy(mel, 0, rm.Scan0, mel.Length); m.UnlockBits(rm);
+            m0.Dispose();
+            m.Save(melhorada, ImageFormat.Png);
+          }
+        }
+      }
+      return 1;
+    }
+  }
+}
+'@
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 [System.Windows.Forms.Application]::EnableVisualStyles()
 try { [System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false) } catch { }
@@ -36,7 +82,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '5.0'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '5.2'   # numero da versao (para a atualizacao automatica)
 $EsProxy   = 'https://www.graphicproducerprinter.pt/api'   # servidor: nomes por IA e Telegram sem chaves no PC do cliente
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
@@ -1331,7 +1377,7 @@ $JSX_AI = @'
 
 # ------------------------------------------------------------------ configuracao (fica neste PC, nao na pasta partilhada)
 function Ler-Config {
-  $c = [ordered]@{ destino = ''; motor = 'auto'; formato = 'tif'; preview = 'True'; youcamCmp = 'False'; anthropicKey = ''; modelo = 'claude-haiku-5-5'; chrome = ''; tgToken = ''; tgChat = ''; tgAviso = 'False'; tgGate = 'False'; tgMensagem = 'Autoriza abrir o EasyScan?'; tgNome = ''; updateUrl = '' }
+  $c = [ordered]@{ destino = ''; motor = 'auto'; formato = 'tif'; preview = 'True'; youcamCmp = 'False'; anthropicKey = ''; modelo = 'claude-haiku-5-5'; chrome = ''; tgToken = ''; tgChat = ''; tgAviso = 'False'; tgGate = 'False'; tgMensagem = 'Autoriza abrir o EasyScan?'; tgNome = ''; updateUrl = ''; tgPendente = ''; tgPendTxt = '' }
   # le o config da pasta primeiro (traz a chave e o updateUrl) e depois o de AppData por cima;
   # so sobrepoe valores preenchidos, por isso um AppData antigo com campos vazios nao apaga a chave boa
   foreach ($src in @((Join-Path $Aqui 'config.json'), $CfgFile)) {
@@ -1417,6 +1463,12 @@ $script:ModeloFixo = $null
 # ============================ LICENCA (prende o programa a cada computador) ============================
 $EsProtegido = $false   # codigo por maquina desligado: a proteccao e so por autorizacao (nome)
 $EsTrialSeg = 3 * 3600   # (legado) tempo de avaliacao
+# dados de pagamento mostrados na janela de subscricao (fim da avaliacao)
+$EsPagValor   = '30 EUR'
+$EsPagIBAN    = 'BE35 9030 1522 7837'                  # IBAN (Wise)
+$EsPagBIC     = 'TRWIBEB1XXX'                          # SWIFT/BIC
+$EsPagTitular = 'Pedro Joel Garrido'                   # <-- titular da conta
+$EsPagMBWay   = '+351 932 688 496'                        # <-- numero MB WAY
 $EsTrialUsos = 10        # avaliacao: 10 utilizacoes (cliques em MELHORAR) antes de pedir ativacao
 $EsSecret = 'NorpjuRf6h6Rv+udp6su+6WB2b67zUZusXUqmQ2OR0k='
 $EsAlfa = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
@@ -1634,18 +1686,21 @@ function Telegram-DescobrirChat {
 }
 $script:TgDur = @(@{ t = '1 dia'; d = 1 }, @{ t = '1 semana'; d = 7 }, @{ t = '1 mes'; d = 30 }, @{ t = '6 meses'; d = 180 }, @{ t = '1 ano'; d = 365 }, @{ t = 'Sempre'; d = 36500 }, @{ t = 'Nao'; d = 0 })
 function TgDurTexto([int]$d) { foreach ($x in $script:TgDur) { if ($x.d -eq $d) { return $x.t } }; return "$d dias" }
-function Telegram-Autorizar([string]$nome) {
+function Telegram-Autorizar([string]$nome, [string]$metodo = '') {
   if (-not $script:Cfg.tgChat -and $script:Cfg.tgToken) { throw 'Falta o destino dos avisos nas DEFINICOES.' }
   $linhas = @(); $lin = @()
   foreach ($x in $script:TgDur) { $lin += @{ text = $x.t; callback_data = "$($x.d)" }; if ($lin.Count -eq 3) { $linhas += ,$lin; $lin = @() } }
   if ($lin.Count) { $linhas += ,$lin }
   $kb = @{ inline_keyboard = $linhas }
   $base = $script:Cfg.tgMensagem; if (-not $base) { $base = 'Pedido de acesso ao EasyScan' }
-  $txt = "EasyScan - PEDIDO DE SUBSCRICAO ANUAL (30 EUR)`nNome: $nome`nPC: $env:COMPUTERNAME`n$base`nQuanto tempo autoriza?"
+  $pag = ''; if ($metodo) { $pag = "`nPagamento: $metodo ($EsPagValor) - confirme que recebeu antes de autorizar" }
+  $txt = "EasyScan - PEDIDO DE SUBSCRICAO ANUAL ($EsPagValor)`nNome: $nome`nPC: $env:COMPUTERNAME$pag`n$base`nQuanto tempo autoriza?"
   $msg = Telegram-Api 'sendMessage' @{ chat_id = "$($script:Cfg.tgChat)"; text = $txt; reply_markup = $kb }
   if (-not $msg.ok) { throw 'Nao consegui enviar o pedido.' }
   $msgId = $msg.result.message_id
-  $fim = [DateTime]::UtcNow.AddMinutes(5); $offset = 0
+  # guarda o pedido: se a confirmacao chegar mais tarde (transferencia demora), e lida na proxima vez
+  $script:Cfg.tgPendente = "$msgId"; $script:Cfg.tgPendTxt = $txt; Gravar-Config
+  $fim = [DateTime]::UtcNow.AddMinutes(2); $offset = 0
   while ([DateTime]::UtcNow -lt $fim) {
     $up = $null
     try { $up = Telegram-Api 'getUpdates' @{ offset = $offset; timeout = 20 } } catch { Start-Sleep -Seconds 2; continue }
@@ -1661,29 +1716,74 @@ function Telegram-Autorizar([string]$nome) {
       }
     }
   }
-  throw 'Sem resposta (passaram 5 minutos).'
+  return -1   # ainda sem resposta: fica pendente
 }
-# janela de subscricao: fim da avaliacao -> a pessoa escreve o nome e pede a subscricao anual (30 EUR)
-function Pedir-Nome {
-  $f = New-Object EasyForm; $f.Titulo = 'SUBSCREVER EASYSCAN'; $f.ClientSize = New-Object Drawing.Size 400, 300
+# pedido ja enviado antes: ve se entretanto foi autorizado (devolve dias, 0 = recusado, -1 = ainda sem resposta)
+function Telegram-VerPendente {
+  $id = "$($script:Cfg.tgPendente)"; if (-not $id) { return -1 }
+  $up = $null
+  try { $up = Telegram-Api 'getUpdates' @{ timeout = 0 } } catch { return -1 }
+  foreach ($u in $up.result) {
+    $cq = $u.callback_query
+    if ($cq -and "$($cq.message.message_id)" -eq $id) {
+      $dias = [int]$cq.data
+      try { [void](Telegram-Api 'answerCallbackQuery' @{ callback_query_id = $cq.id; text = 'Recebido' }) } catch { }
+      $resp = if ($dias -gt 0) { 'autorizado: ' + (TgDurTexto $dias) } else { 'recusado' }
+      try { [void](Telegram-Api 'editMessageText' @{ chat_id = "$($script:Cfg.tgChat)"; message_id = [int]$id; text = "$($script:Cfg.tgPendTxt)`n`n-> $resp" }) } catch { }
+      return $dias
+    }
+  }
+  return -1
+}
+# janela de subscricao: fim da avaliacao -> nome + forma de pagamento (transferencia bancaria ou MB WAY)
+# devolve @{ nome; metodo } ou $null
+function Pedir-Pagamento {
+  $f = New-Object EasyForm; $f.Titulo = 'SUBSCREVER EASYSCAN'; $f.ClientSize = New-Object Drawing.Size 420, 470
   $lg = New-Object EasyLogo; $lg.Size = New-Object Drawing.Size 60, 58; $lg.Location = New-Object Drawing.Point 20, 50; $f.Controls.Add($lg)
-  $t1 = New-Object Windows.Forms.Label; $t1.Text = 'Terminou o periodo de avaliacao.'; $t1.AutoSize = $true
+  $t1 = New-Object Windows.Forms.Label; $t1.Text = 'O período de avaliação terminou.'; $t1.AutoSize = $true
   $t1.Font = New-Object Drawing.Font 'Segoe UI', 10, ([Drawing.FontStyle]::Bold); $t1.Location = New-Object Drawing.Point 96, 52
-  $t2 = New-Object Windows.Forms.Label; $t2.Text = 'Para continuar a usar o EasyScan, subscreva a licenca anual.'; $t2.Size = New-Object Drawing.Size 286, 36
-  $t2.Font = New-Object Drawing.Font 'Segoe UI', 9; $t2.Location = New-Object Drawing.Point 96, 74
-  $pr = New-Object Windows.Forms.Label; $pr.Text = 'Subscricao anual:  30 EUR'; $pr.AutoSize = $false; $pr.TextAlign = 'MiddleCenter'
+  $t2 = New-Object Windows.Forms.Label; $t2.Text = 'Para continuar a utilizar o EasyScan, efetue o pagamento da licença anual e confirme abaixo. A licença é ativada após a validação do pagamento.'
+  $t2.Size = New-Object Drawing.Size 306, 52; $t2.Font = New-Object Drawing.Font 'Segoe UI', 9; $t2.Location = New-Object Drawing.Point 96, 74
+  $pr = New-Object Windows.Forms.Label; $pr.Text = "Licença anual:  $EsPagValor"; $pr.AutoSize = $false; $pr.TextAlign = 'MiddleCenter'
   $pr.Font = New-Object Drawing.Font 'Segoe UI', 12, ([Drawing.FontStyle]::Bold); $pr.BackColor = [Drawing.Color]::Black; $pr.ForeColor = [ES]::Amarelo
-  $pr.Size = New-Object Drawing.Size 360, 36; $pr.Location = New-Object Drawing.Point 20, 120
-  $l = New-Object Windows.Forms.Label; $l.Text = 'Escreva o seu nome para subscrever:'; $l.AutoSize = $true
-  $l.Font = New-Object Drawing.Font 'Segoe UI', 9.5; $l.Location = New-Object Drawing.Point 20, 170
+  $pr.Size = New-Object Drawing.Size 380, 34; $pr.Location = New-Object Drawing.Point 20, 132
+  $l = New-Object Windows.Forms.Label; $l.Text = 'Nome ou empresa (para identificar o pagamento):'; $l.AutoSize = $true
+  $l.Font = New-Object Drawing.Font 'Segoe UI', 9.5; $l.Location = New-Object Drawing.Point 20, 176
   $tb = New-Object Windows.Forms.TextBox; $tb.Text = $script:Cfg.tgNome; $tb.Font = New-Object Drawing.Font 'Segoe UI', 12
-  $tb.Location = New-Object Drawing.Point 20, 192; $tb.Width = 360
+  $tb.Location = New-Object Drawing.Point 20, 198; $tb.Width = 380
+  $lp = New-Object Windows.Forms.Label; $lp.Text = 'Método de pagamento:'; $lp.AutoSize = $true
+  $lp.Font = New-Object Drawing.Font 'Segoe UI', 9.5; $lp.Location = New-Object Drawing.Point 20, 238
+  $bT = New-Object EasyButton; $bT.SetEstilo(1); $bT.Text = 'TRANSFERÊNCIA BANCÁRIA'; $bT.Size = New-Object Drawing.Size 186, 36; $bT.Location = New-Object Drawing.Point 20, 260
+  $bM = New-Object EasyButton; $bM.SetEstilo(1); $bM.Text = 'MB WAY'; $bM.Size = New-Object Drawing.Size 186, 36; $bM.Location = New-Object Drawing.Point 214, 260
+  # caixa com os dados para pagar
+  $dd = New-Object Windows.Forms.Panel; $dd.Size = New-Object Drawing.Size 380, 92; $dd.Location = New-Object Drawing.Point 20, 306; $dd.BackColor = [Drawing.Color]::FromArgb(245, 245, 245); $dd.Visible = $false
+  $dL = New-Object Windows.Forms.Label; $dL.AutoSize = $false; $dL.Size = New-Object Drawing.Size 270, 84; $dL.Location = New-Object Drawing.Point 8, 4; $dL.Font = New-Object Drawing.Font 'Segoe UI', 9.5
+  $dC = New-Object EasyButton; $dC.Text = 'COPIAR'; $dC.Size = New-Object Drawing.Size 86, 30; $dC.Location = New-Object Drawing.Point 286, 30
+  $dd.Controls.AddRange(@($dL, $dC))
+  $script:PagMetodo = ''; $script:PagCopiar = ''
+  $bT.Add_Click({
+    $script:PagMetodo = 'Transferencia bancaria'; $script:PagCopiar = ($EsPagIBAN -replace ' ', '')
+    $bT.SetEstilo(2); $bM.SetEstilo(1)
+    $dL.Text = "Graphic Producer`nIBAN:  $EsPagIBAN   (BIC $EsPagBIC)`nTitular:  $EsPagTitular`nValor:  $EsPagValor   Descrição:  EasyScan $($tb.Text.Trim())"
+    $dd.Visible = $true
+  })
+  $bM.Add_Click({
+    $script:PagMetodo = 'MB WAY'; $script:PagCopiar = (($EsPagMBWay -replace '^\+351', '') -replace ' ', '')
+    $bM.SetEstilo(2); $bT.SetEstilo(1)
+    $dL.Text = "Graphic Producer`nMB WAY:  $EsPagMBWay   Valor:  $EsPagValor`nTitular:  $EsPagTitular`nDescrição:  EasyScan $($tb.Text.Trim())"
+    $dd.Visible = $true
+  })
+  $dC.Add_Click({ try { [Windows.Forms.Clipboard]::SetText($script:PagCopiar); $dC.Text = 'COPIADO' } catch { } })
   $script:NomeVal = $null
-  $ok = New-Object EasyButton; $ok.Text = 'SUBSCREVER'; $ok.SetDestaque($true); $ok.Size = New-Object Drawing.Size 176, 40; $ok.Location = New-Object Drawing.Point 20, 240
-  $cx = New-Object EasyButton; $cx.Text = 'SAIR'; $cx.Size = New-Object Drawing.Size 176, 40; $cx.Location = New-Object Drawing.Point 204, 240
-  $ok.Add_Click({ if ($tb.Text.Trim()) { $script:NomeVal = $tb.Text.Trim(); $f.Close() } })
+  $ok = New-Object EasyButton; $ok.Text = 'CONFIRMAR PAGAMENTO'; $ok.SetDestaque($true); $ok.Size = New-Object Drawing.Size 186, 40; $ok.Location = New-Object Drawing.Point 20, 414
+  $cx = New-Object EasyButton; $cx.Text = 'CANCELAR'; $cx.Size = New-Object Drawing.Size 186, 40; $cx.Location = New-Object Drawing.Point 214, 414
+  $ok.Add_Click({
+    if (-not $tb.Text.Trim()) { [void][EasyBox]::Show('Indique o nome ou a empresa, para podermos identificar o pagamento.', 'EasyScan', 'OK', 'Information'); return }
+    if (-not $script:PagMetodo) { [void][EasyBox]::Show('Escolha o método de pagamento: transferência bancária ou MB WAY.', 'EasyScan', 'OK', 'Information'); return }
+    $script:NomeVal = @{ nome = $tb.Text.Trim(); metodo = $script:PagMetodo }; $f.Close()
+  })
   $cx.Add_Click({ $script:NomeVal = $null; $f.Close() })
-  $f.Controls.AddRange(@($t1, $t2, $pr, $l, $tb, $ok, $cx)); $tb.Select()
+  $f.Controls.AddRange(@($t1, $t2, $pr, $l, $tb, $lp, $bT, $bM, $dd, $ok, $cx)); $tb.Select()
   [void]$f.ShowDialog()
   return $script:NomeVal
 }
@@ -1693,16 +1793,33 @@ function Portao-Telegram {
   $val = Join-Path $CfgDir 'validade.dat'
   if (Es-ValidadeOk) { return $true }
   if ((Es-Usos) -lt $EsTrialUsos) { return $true }   # ainda na avaliacao: nao pede o nome
-  $nome = Pedir-Nome
-  if (-not $nome) { return $false }
-  try {
-    $dias = Telegram-Autorizar $nome
+  # pedido ja feito antes (ex.: transferencia ainda a caminho): ver se ja foi confirmado
+  if ($script:Cfg.tgPendente) {
+    $dias = Telegram-VerPendente
     if ($dias -gt 0) {
       (Get-Date).AddDays($dias).ToString('o') | Set-Content -LiteralPath $val -Encoding ASCII
-      $script:Cfg.tgNome = $nome; Gravar-Config
+      $script:Cfg.tgPendente = ''; $script:Cfg.tgPendTxt = ''; Gravar-Config
       $av = New-Object EasyAviso 'Autorizado', ''; [void]$av.ShowDialog(); $av.Dispose(); return $true
     }
-    [void][EasyBox]::Show('A subscricao ainda nao foi confirmada. Assim que o pagamento for confirmado, volte a carregar em MELHORAR.', 'EasyScan', 'OK', 'Information'); return $false
+    if ($dias -eq 0) { $script:Cfg.tgPendente = ''; $script:Cfg.tgPendTxt = ''; Gravar-Config }
+    else {
+      $r = [EasyBox]::Show('O seu pagamento encontra-se em validação. A licença será ativada assim que o pagamento for confirmado.' + "`n`nPretende consultar novamente os dados de pagamento?", 'EasyScan', 'YesNo', 'Information')
+      if ("$r" -ne 'Yes') { return $false }
+    }
+  }
+  $pg = Pedir-Pagamento
+  if (-not $pg) { return $false }
+  $nome = $pg.nome
+  try {
+    $script:Cfg.tgNome = $nome; Gravar-Config
+    $dias = Telegram-Autorizar $nome $pg.metodo
+    if ($dias -gt 0) {
+      (Get-Date).AddDays($dias).ToString('o') | Set-Content -LiteralPath $val -Encoding ASCII
+      $script:Cfg.tgPendente = ''; $script:Cfg.tgPendTxt = ''; Gravar-Config
+      $av = New-Object EasyAviso 'Autorizado', ''; [void]$av.ShowDialog(); $av.Dispose(); return $true
+    }
+    if ($dias -eq 0) { $script:Cfg.tgPendente = ''; Gravar-Config }
+    [void][EasyBox]::Show('Obrigado. O seu pedido de ativação foi registado. A licença será ativada assim que o pagamento for validado; nessa altura, basta carregar novamente em MELHORAR.', 'EasyScan', 'OK', 'Information'); return $false
   } catch {
     [void][EasyBox]::Show("Nao foi possivel pedir autorizacao:`n$($_.Exception.Message)", 'EasyScan', 'OK', 'Warning'); return $false
   }
@@ -2085,6 +2202,10 @@ function Correr-Motor([string]$k, [string]$png, [string]$tipo, [int]$w, [int]$h,
   if ([Math]::Max($dim[0], $dim[1]) -ne $finalLong) {
     $fin = Join-Path $tmp ('f_{0}_{1}.png' -f $nn, $k); Redim-Png $out $fin $finalLong
     Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue; $out = $fin
+  }
+  # a IA de algumas placas graficas perde a transparencia (fundo sai preto): repor o canal alfa da original
+  if ($k -ne 'nitido' -and $k -ne 'youcam') {
+    try { $ra = [EsAlpha]::Repor($png, $out); if ($ra -gt 0) { Log "    (fundo transparente reposto)" } } catch { }
   }
   return @{ ficheiro = $out; como = $como }
 }
