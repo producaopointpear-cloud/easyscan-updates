@@ -82,7 +82,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '5.7'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '5.8'   # numero da versao (para a atualizacao automatica)
 $EsProxy   = 'https://www.graphicproducerprinter.pt/api'   # servidor: nomes por IA e Telegram sem chaves no PC do cliente
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
@@ -1901,7 +1901,8 @@ function Mostrar-Acerca {
 # ---- placa grafica: aviso quando a IA nao corre neste computador (so o modo NITIDO)
 function Aviso-SoNitido([string]$porque = 'placa') {
   if ($porque -eq 'grande') {
-    $t = "A placa gráfica deste computador não teve capacidade para tratar esta imagem com inteligência artificial (a imagem é muito grande para este computador).`n`nFoi usado o modo NÍTIDO, que melhora a definição das letras e dos contornos, mas não reconstrói o detalhe da imagem.`n`nEm imagens mais pequenas, os modos NOVA, LUMA, VIVID e PRIME podem funcionar neste computador."
+    $px = ''; if ($script:AvisoIAPx) { $px = " ($($script:AvisoIAPx) píxeis)" }
+    $t = "Esta imagem$px é demasiado grande para a placa gráfica deste computador tratar com inteligência artificial. Foi usado o modo NÍTIDO, que melhora a definição das letras e dos contornos, mas não reconstrói o detalhe da imagem.`n`nSugestão: reduza a imagem num editor de imagem para cerca de 1500 píxeis no lado maior e volte a tratá-la no EasyScan. O EasyScan volta a aumentá-la com inteligência artificial (NOVA, LUMA, VIVID ou PRIME), com muito melhor resultado."
   } else {
     $t = "A placa gráfica deste computador não consegue trabalhar com a inteligência artificial dos modos NOVA, LUMA, VIVID e PRIME.`n`nNeste computador está disponível apenas o modo NÍTIDO, que melhora a definição das letras e dos contornos, mas não reconstrói o detalhe da imagem.`n`nPara tirar todo o partido do EasyScan, recomendamos um computador com placa gráfica dedicada (consulte os Requisitos em graphicproducerprinter.pt/easyscan)."
   }
@@ -2335,7 +2336,7 @@ function Correr-Motor([string]$k, [string]$png, [string]$tipo, [int]$w, [int]$h,
     } catch {
       if ($script:Parar) { throw }   # foi o utilizador a parar: nao continua
       $script:MotorIaMau = $true   # esta placa nao aguenta a IA: as proximas vao direto ao NITIDO
-      if ("$($_.Exception.Message)" -match 'demorar') { if (-not $script:AvisoIA) { $script:AvisoIA = 'grande' } } else { $script:AvisoIA = 'placa' }
+      if ("$($_.Exception.Message)" -match 'demorar') { if (-not $script:AvisoIA) { $script:AvisoIA = 'grande'; $script:AvisoIAPx = "${w} x ${h}" } } else { $script:AvisoIA = 'placa' }
       # placa grafica nao aguenta o modo IA, saiu a preto ou demorou demais: usar NITIDO, sem IA
       Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
       $out = Join-Path $tmp ('r_{0}_nitido_auto.png' -f $nn)
