@@ -82,7 +82,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '5.6'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '5.7'   # numero da versao (para a atualizacao automatica)
 $EsProxy   = 'https://www.graphicproducerprinter.pt/api'   # servidor: nomes por IA e Telegram sem chaves no PC do cliente
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
@@ -1377,7 +1377,7 @@ $JSX_AI = @'
 
 # ------------------------------------------------------------------ configuracao (fica neste PC, nao na pasta partilhada)
 function Ler-Config {
-  $c = [ordered]@{ destino = ''; motor = 'auto'; formato = 'tif'; preview = 'True'; youcamCmp = 'False'; anthropicKey = ''; modelo = 'claude-haiku-5-5'; chrome = ''; tgToken = ''; tgChat = ''; tgAviso = 'False'; tgGate = 'False'; tgMensagem = 'Autoriza abrir o EasyScan?'; tgNome = ''; updateUrl = ''; tgPendente = ''; tgPendTxt = ''; iaTeste = '' }
+  $c = [ordered]@{ destino = ''; motor = 'auto'; formato = 'tif'; preview = 'True'; youcamCmp = 'False'; anthropicKey = ''; modelo = 'claude-haiku-5-5'; chrome = ''; tgToken = ''; tgChat = ''; tgAviso = 'False'; tgGate = 'False'; tgMensagem = 'Autoriza abrir o EasyScan?'; tgNome = ''; updateUrl = ''; tgPendente = ''; tgPendTxt = ''; iaTeste = ''; avisoDados = '' }
   # le o config da pasta primeiro (traz a chave e o updateUrl) e depois o de AppData por cima;
   # so sobrepoe valores preenchidos, por isso um AppData antigo com campos vazios nao apaga a chave boa
   foreach ($src in @((Join-Path $Aqui 'config.json'), $CfgFile)) {
@@ -1581,6 +1581,7 @@ function Es-Usos {
 function Es-UsosInc {
   if (-not $script:UsosFile) { $script:UsosFile = Join-Path $CfgDir 'usos.dat' }
   try { New-Item -ItemType Directory -Force $CfgDir | Out-Null; Set-Content -LiteralPath $script:UsosFile -Value "$((Es-Usos) + 1)" -Encoding ASCII } catch { }
+  try { Ping-Servidor } catch { }
 }
 # janela que mostra o numero da maquina e pede o codigo; devolve $true se ativou
 function Pedir-Ativacao {
@@ -1812,16 +1813,36 @@ function Aviso-Telegram([string]$texto) {
     [void]$ps.BeginInvoke()
   } catch { }
 }
+# envia ao servidor o numero de serie, aberturas e utilizacoes (em segundo plano; nunca imagens nem ficheiros)
+function Ping-Servidor {
+  if (Es-Admin) { return }
+  $ate = ''
+  try { $val = Join-Path $CfgDir 'validade.dat'; if (Test-Path -LiteralPath $val) { $ate = ([DateTime]::Parse((Get-Content -Raw -LiteralPath $val), $null, [Globalization.DateTimeStyles]::RoundtripKind)).ToString('yyyy-MM-dd') } } catch { }
+  $ab = 0; try { $ab = [int](Get-Content -LiteralPath (Join-Path $CfgDir 'aberturas.dat') -Raw) } catch { }
+  $corpo = @{ serie = (Es-Serie); aberturas = $ab; usos = (Es-Usos); versao = $EsVersao; licencaAte = $ate } | ConvertTo-Json -Compress
+  try {
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript({
+      param($u, $b)
+      try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            Invoke-RestMethod -Uri $u -Method Post -TimeoutSec 20 -Headers @{ 'X-EasyScan' = '1' } -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($b)) | Out-Null } catch { }
+    }).AddArgument("$EsProxy/ping").AddArgument($corpo)
+    [void]$ps.BeginInvoke()
+  } catch { }
+}
 function Uso-Arranque {
   if (Es-Admin) { return }
   $novo = -not (Test-Path -LiteralPath (Join-Path $CfgDir 'serie.dat'))
   $serie = Es-Serie
-  if ($novo) {
-    Aviso-Telegram "EasyScan - nova instalacao`nSerie: $serie"
+  try { $fa = Join-Path $CfgDir 'aberturas.dat'; $na = 0; if (Test-Path -LiteralPath $fa) { $na = [int](Get-Content -LiteralPath $fa -Raw) }; Set-Content -LiteralPath $fa -Value "$($na + 1)" -Encoding ASCII } catch { }
+  if ("$($script:Cfg.avisoDados)" -ne '2') {
+    $script:Cfg.avisoDados = '2'; Gravar-Config
     try {
-      [void][EasyBox]::Show("O EasyScan está em permanente evolução, à procura das melhores soluções de inteligência artificial para o tratamento de imagem.`n`nPara isso, envia dados técnicos: o número de série do programa. As suas imagens e os seus ficheiros nunca são enviados.", 'EasyScan', 'OK', 'Information')
+      [void][EasyBox]::Show("O EasyScan está em permanente evolução, à procura das melhores soluções de inteligência artificial para o tratamento de imagem.`n`nPara isso, envia dados técnicos: o número de série do programa, o número de utilizações e a localização aproximada (cidade). As suas imagens e os seus ficheiros nunca são enviados.", 'EasyScan', 'OK', 'Information')
     } catch { }
   }
+  Ping-Servidor
+  if ($novo) { Aviso-Telegram "EasyScan - nova instalacao`nSerie: $serie" }
 }
 # resumo do dia anterior (um aviso por dia, so se houve utilizacao)
 function Uso-EnviarDia {
