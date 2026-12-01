@@ -82,7 +82,7 @@ $CfgFile   = Join-Path $CfgDir 'config.json'
 $LogFile   = Join-Path $CfgDir 'EasyScan.log'
 $YceUrl    = 'https://yce.perfectcorp.com/pt/photo-enhance/result-photo'
 $CdpPort   = 9333
-$EsVersao  = '5.8'   # numero da versao (para a atualizacao automatica)
+$EsVersao  = '5.9'   # numero da versao (para a atualizacao automatica)
 $EsProxy   = 'https://www.graphicproducerprinter.pt/api'   # servidor: nomes por IA e Telegram sem chaves no PC do cliente
 # TLS 1.2/1.3 - necessario para ligar ao GitHub (atualizacoes) e a Anthropic (nomes por IA) nalguns Windows
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
@@ -1410,7 +1410,8 @@ function Versao-Maior([string]$a, [string]$b) {
 function Log-Update([string]$t) { try { New-Item -ItemType Directory -Force $CfgDir | Out-Null; [IO.File]::AppendAllText((Join-Path $CfgDir 'update.log'), ((Get-Date).ToString('yyyy-MM-dd HH:mm:ss') + '  ' + $t + [Environment]::NewLine)) } catch { } }
 function Verificar-Atualizacao {
   $base = $script:Cfg.updateUrl
-  if (-not $base) { $base = 'https://raw.githubusercontent.com/producaopointpear-cloud/easyscan-updates/main' }
+  # desde a 5.9 as atualizacoes vem do site da Graphic Producer (o endereco antigo do GitHub deixa de ser usado)
+  if (-not $base -or $base -match 'raw\.githubusercontent\.com') { $base = 'https://www.graphicproducerprinter.pt/easyscan-atualizacoes' }
   $base = $base.TrimEnd('/')
   try {
     $wc = New-Object Net.WebClient; $wc.Encoding = [Text.Encoding]::UTF8
@@ -2521,6 +2522,7 @@ function Mostrar-Comparacao([string]$orig, $resultados, [string]$pre, [string]$n
 $ExtImagem = @('.jpg', '.jpeg', '.png', '.tif', '.tiff', '.bmp')
 function E-Imagem([string]$f) { return $ExtImagem -contains [IO.Path]::GetExtension($f).ToLower() }
 function E-Pdf([string]$f) { return @('.ai', '.pdf') -contains [IO.Path]::GetExtension($f).ToLower() }
+function Tem-Corel { try { return ($null -ne [Type]::GetTypeFromProgID('CorelDRAW.Application')) } catch { return $false } }
 function Tem-Illustrator { try { return ($null -ne [Type]::GetTypeFromProgID('Illustrator.Application')) } catch { return $false } }
 # coloca os TIFF numa prancheta nova do .ai (o Illustrator abre sozinho; a prancheta original fica igual)
 function Colocar-Illustrator([string]$ai, [string]$pasta, $pares, [string]$tmp) {
@@ -2572,7 +2574,9 @@ function Tratar-Cdr([string]$cdr, [string]$destino, [string]$motor, [bool]$forca
   $sub = ($sub -replace '[\\/:*?"<>|]', '_').Trim().TrimEnd('.'); if (-not $sub) { $sub = 'EasyScan' }
   $pasta = Join-Path $destino $sub
   $ext0 = [IO.Path]::GetExtension($cdr).ToLower()
-  if ($script:ModoCorel -and ($ext0 -eq '.cdr' -or $ext0 -eq '.ai')) {
+  # .cdr / .ai: as imagens melhoradas vao sempre para a pagina 2 do proprio ficheiro (abre o programa se for preciso), sem pasta
+  if ($script:ModoCorel -or ($ext0 -eq '.cdr' -and (Tem-Corel)) -or ($ext0 -eq '.ai' -and (Tem-Illustrator))) { $semPastaDoc = $true } else { $semPastaDoc = $false }
+  if ($semPastaDoc -and ($ext0 -eq '.cdr' -or $ext0 -eq '.ai')) {
     $pasta = Join-Path $env:LOCALAPPDATA ('EasyScan\Corel\' + $sub + '_' + (Get-Date -Format 'yyyyMMdd_HHmmss'))
     $res.semPasta = $true; $colocarCorel = $true
   }
@@ -2698,7 +2702,7 @@ function Tratar-Cdr([string]$cdr, [string]$destino, [string]$motor, [bool]$forca
         try {
           $mapa = Join-Path $res.pasta 'mapa.txt'
           [IO.File]::WriteAllText($mapa, ($pares -join [Environment]::NewLine), [Text.Encoding]::Default)   # sem BOM: o VBScript le em ANSI
-          Log '  A colocar os TIFF na pagina 2 do CorelDRAW (tem de estar aberto)...'
+          Log '  A colocar as imagens na pagina 2 do CorelDRAW (abre o CorelDRAW se estiver fechado)...'
           $saidaC = Join-Path $tmp 'corel.txt'
           $pc = Start-Process -FilePath 'cscript.exe' -ArgumentList @('//nologo', "`"$CorelVbs`"", "`"$cdr`"", "`"$($res.pasta)`"", "`"$mapa`"") -WindowStyle Hidden -PassThru -RedirectStandardOutput $saidaC
           while (-not $pc.HasExited) { Esperar 300 }
@@ -2727,6 +2731,9 @@ function Iniciar {
   if ($script:Ocupado) { return }
   if ($script:Fila.Count -eq 0) { [void][EasyBox]::Show('Arraste primeiro um ficheiro (CorelDRAW, Illustrator, PDF ou imagem) para a janela.', 'EasyScan'); return }
   $destino = $txtDestino.Text.Trim().Trim('"')
+  # so .cdr / .ai: vai tudo para dentro do ficheiro, nao e preciso pasta
+  $soDocs = (@($script:Fila | Where-Object { $e = ([string]$_).ToLower(); -not (($e.EndsWith('.cdr') -and (Tem-Corel)) -or ($e.EndsWith('.ai') -and (Tem-Illustrator))) }).Count -eq 0)
+  if ($soDocs -and (-not $destino -or -not (Test-Path -LiteralPath $destino))) { $destino = [Environment]::GetFolderPath('Desktop') }
   if (-not $destino) { [void][EasyBox]::Show('Escreva a pasta onde gravar os TIFF.', 'EasyScan'); $txtDestino.Focus(); return }
   try { New-Item -ItemType Directory -Force $destino | Out-Null } catch { [void][EasyBox]::Show("Nao consigo criar a pasta:`n$destino", 'EasyScan'); return }
   if ((Es-ProtegidoAtivo) -and -not (Es-Desbloqueado)) {

@@ -12,6 +12,7 @@ cdrFile = WScript.Arguments(0) : tifDir = WScript.Arguments(1) : mapFile = WScri
 doSave = (WScript.Arguments.Count > 3)
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set app = CreateObject("CorelDRAW.Application")
+On Error Resume Next : app.Visible = True : On Error GoTo 0
 For Each d In app.Documents
   If LCase(d.FullFileName) = LCase(cdrFile) Then Set doc = d
 Next
